@@ -9,6 +9,7 @@ import qs.Services
 import qs.Widgets
 import qs.Modules.Plugins
 import qs.DCommon.Widgets as DCommonWidgets
+import qs.DCommon.Widgets
 
 PluginComponent {
     id: root
@@ -1427,7 +1428,7 @@ PluginComponent {
                     anchors.verticalCenter: parent.verticalCenter
                 }
 
-                DankIcon {
+                DIcon {
                     visible: root.barSources.length === 0 || root.barProviders.length === 0 && !root.isLoading && !(root.hasError && root.providers.length === 0)
                     name: "monitoring"
                     size: Theme.iconSizeSmall
@@ -1491,7 +1492,7 @@ PluginComponent {
                     anchors.horizontalCenter: parent.horizontalCenter
                 }
 
-                DankIcon {
+                DIcon {
                     visible: root.barSources.length === 0
                     name: "monitoring"
                     size: Theme.iconSizeSmall
@@ -1641,7 +1642,7 @@ PluginComponent {
                             }
                         }
 
-                        DankActionButton {
+                        DActionButton {
                             id: refreshButton
                             iconName: root.isLoading ? "progress_activity" : "refresh"
                             iconSize: Theme.iconSizeSmall
@@ -1661,7 +1662,7 @@ PluginComponent {
                             onClicked: root.refresh(true)
                         }
 
-                        DankActionButton {
+                        DActionButton {
                             id: preferencesButton
                             iconName: contentWrapper.preferencesExpanded ? "close" : "tune"
                             iconSize: Theme.iconSizeSmall
@@ -1708,7 +1709,7 @@ PluginComponent {
                                     font.weight: Font.Medium
                                     color: Theme.surfaceText
                                 }
-                                DankActionButton {
+                                DActionButton {
                                     anchors.right: parent.right
                                     iconName: "arrow_back"
                                     iconSize: Theme.iconSizeSmall
@@ -2004,7 +2005,7 @@ PluginComponent {
                             anchors.rightMargin: Theme.spacingXS
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: Theme.spacingXXS
-                            DankActionButton {
+                            DActionButton {
                                 iconName: "refresh"
                                 iconSize: Theme.iconSizeSmall
                                 buttonSize: Theme.buttonHeightXS
@@ -2065,7 +2066,7 @@ PluginComponent {
                                 }
                                 Row {
                                     spacing: Theme.spacingXS
-                                    DankActionButton {
+                                    DActionButton {
                                         iconName: root.fetchActive[emptyErrorDelegate.modelData] ? "progress_activity" : "refresh"
                                         iconSize: Theme.iconSizeSmall
                                         buttonSize: Theme.buttonHeightXS
@@ -2120,7 +2121,7 @@ PluginComponent {
                                 color: Theme.surfaceVariantText
                                 anchors.verticalCenter: parent.verticalCenter
                             }
-                            DankActionButton {
+                            DActionButton {
                                 id: localStatsRefresh
                                 iconName: root.localStatsLoading ? "progress_activity" : "refresh"
                                 iconSize: Theme.iconSizeSmall
@@ -2166,7 +2167,7 @@ PluginComponent {
 
                             Row {
                                 spacing: Theme.spacingS
-                                DankIcon {
+                                DIcon {
                                     name: "error"
                                     size: Theme.iconSizeMedium
                                     color: Theme.error
@@ -2260,7 +2261,7 @@ PluginComponent {
                                         width: parent.width
                                         spacing: Theme.spacingS
 
-                                    DankActionButton {
+                                    DActionButton {
                                         id: collapseAccountButton
                                         iconName: providerCardDelegate.collapsed ? "expand_more" : "expand_less"
                                             iconSize: Theme.iconSizeSmall
@@ -2318,7 +2319,7 @@ PluginComponent {
                                         }
                                     }
 
-                                    DankActionButton {
+                                    DActionButton {
                                         id: pinButton
                                         iconName: "push_pin"
                                         iconSize: Theme.iconSizeSmall
@@ -2334,7 +2335,7 @@ PluginComponent {
                                         onClicked: root.toggleBarSource(root.sourceIdOf(providerCardDelegate.modelData))
                                     }
 
-                                    DankActionButton {
+                                    DActionButton {
                                         id: providerRefreshButton
                                         iconName: root.sourceFetching(root.sourceIdOf(providerCardDelegate.modelData)) ? "progress_activity" : "refresh"
                                         iconSize: Theme.iconSizeSmall
@@ -2520,7 +2521,7 @@ PluginComponent {
                                     visible: !providerCardDelegate.collapsed && providerCardDelegate.modelData.origin !== "cliproxyapi" && (root.sourceError(root.sourceIdOf(providerCardDelegate.modelData)) !== "" || !!providerCardDelegate.modelData.error)
                                     spacing: Theme.spacingXS
 
-                                    DankIcon {
+                                    DIcon {
                                         name: "warning"
                                         size: Theme.iconSizeSmall
                                         color: Theme.error
@@ -2554,7 +2555,7 @@ PluginComponent {
                                     Row {
                                         id: recoveryActions
                                         spacing: Theme.spacingXXS
-                                        DankActionButton {
+                                        DActionButton {
                                             iconName: root.sourceFetching(root.sourceIdOf(providerCardDelegate.modelData)) ? "progress_activity" : "refresh"
                                             iconSize: Theme.iconSizeSmall
                                             buttonSize: Theme.buttonHeightXS

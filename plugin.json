@@ -3,6 +3,7 @@
   "name": "OpenTrackerBar",
   "description": "Monitor Opencode Go, OpenAI Codex and Claude usage limits, plus Opencode Zen balance, via opentracker CLI",
   "version": "1.5.0",
+  "requires_dms": ">=2.0.0",
   "author": "smajt",
   "icon": "monitoring",
   "type": "widget",

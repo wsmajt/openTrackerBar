@@ -3,6 +3,7 @@ import qs.Common
 import qs.Widgets
 import qs.Modules.Plugins
 import qs.DCommon.Widgets as DCommonWidgets
+import qs.DCommon.Widgets
 
 PluginSettings {
     id: root
@@ -41,7 +42,7 @@ PluginSettings {
         color: Theme.surfaceText
     }
 
-    DankDropdown {
+    DDropdown {
         id: refreshDropdown
         text: "Refresh Interval"
         description: "How often to refresh Opencode (Go + Zen) and Codex usage"
