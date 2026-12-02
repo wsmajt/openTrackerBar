@@ -71,6 +71,16 @@ PluginComponent {
     property bool localStatsAwaitingExit: false
     property bool localStatsStarted: false
     property bool subscriptionsExpanded: false
+    property bool codexCompact: false
+    property bool openRouterExpanded: false
+    property bool openRouterLoading: false
+    property string openRouterStatus: ""
+    property var openRouterUsage: null
+    property string openRouterBuffer: ""
+    property string openRouterStderr: ""
+    property bool openRouterStarted: false
+    property bool openRouterAwaitingExit: false
+    property bool openRouterTimedOut: false
     property bool subscriptionsLoading: false
     property string subscriptionsStatus: ""
     property var subscriptionsRows: []
@@ -708,6 +718,92 @@ PluginComponent {
     function providerUsageWindows(provider, usage) {
         var candidates = provider === "opencode-go" ? [["rolling", "Session", root.primaryUsage(usage)], ["weekly", "Weekly", root.secondaryUsage(usage)], ["monthly", "Monthly", root.tertiaryUsage(usage)]] : provider === "codex" ? [["primary", "Session", root.primaryUsage(usage)], ["secondary", "Weekly", root.secondaryUsage(usage)]] : provider === "claude" ? [["fiveHour", "5-hour", root.claudeUsageWindow(usage, "fiveHour")], ["sevenDay", "Weekly", root.claudeUsageWindow(usage, "sevenDay")], ["sonnet", "Sonnet", root.claudeUsageWindow(usage, "sonnet")], ["opus", "Opus", root.claudeUsageWindow(usage, "opus")]] : [];
         return candidates.filter(function (entry) { return root.validUsageWindow(entry[2]); }).map(function (entry) { return { key: entry[0], label: entry[1], window: entry[2] }; });
+    }
+
+    function compactAccountSummary(item) {
+        var windows = root.providerUsageWindows("codex", item && item.usage);
+        return windows.map(function (entry) {
+            var remaining = Math.max(0, Math.min(100, 100 - Number(entry.window.usedPercent)));
+            var text = entry.label + " " + remaining.toFixed(0) + "% left";
+            if (typeof entry.window.resetsAt === "string") {
+                var reset = root.formatTimeUntil(entry.window.resetsAt);
+                if (reset) text += " · " + reset;
+            }
+            return text;
+        }).join(" · ");
+    }
+
+    function normalizeOpenRouter(data) {
+        if (!Array.isArray(data)) throw new Error("Expected a list");
+        var rows = data.filter(function (item) { return item && typeof item === "object" && !Array.isArray(item) && item.provider === "openrouter" && item.usage && typeof item.usage === "object" && !Array.isArray(item.usage); }).map(function (item) {
+            var usage = item.usage;
+            if (usage.currency !== "USD") throw new Error("Unsupported currency");
+            var row = { currency: "USD" };
+            ["spendUsd", "dailySpendUsd", "weeklySpendUsd", "monthlySpendUsd", "limitUsd", "remainingUsd"].forEach(function (key) {
+                if (usage[key] === undefined || usage[key] === null) return;
+                var value = root.validNumber(usage[key]);
+                if (value === null || (key !== "remainingUsd" && value < 0)) throw new Error("Invalid amount");
+                row[key] = value;
+            });
+            if (usage.hasLimit !== undefined) {
+                if (typeof usage.hasLimit !== "boolean") throw new Error("Invalid limit flag");
+                row.hasLimit = usage.hasLimit;
+            }
+            if (usage.limitUsd === null && usage.hasLimit === false) row.hasLimit = false;
+            if (typeof usage.limitUsd === "number" && usage.hasLimit === false) throw new Error("Conflicting limit data");
+            if (usage.hasLimit === true && typeof usage.limitUsd !== "number") throw new Error("Missing reported limit");
+            if (usage.limitReset !== undefined && usage.limitReset !== null) {
+                if (typeof usage.limitReset !== "string") throw new Error("Invalid reset cadence");
+                row.limitReset = usage.limitReset;
+            }
+            if (usage.includesByok !== undefined) {
+                if (typeof usage.includesByok !== "boolean") throw new Error("Invalid BYOK flag");
+                row.includesByok = usage.includesByok;
+            }
+            return row;
+        });
+        if (rows.length !== 1) throw new Error("Expected one OpenRouter result");
+        return rows[0];
+    }
+
+    function openRouterAmount(value) {
+        return typeof value === "number" ? (value < 0 ? "-$" + Math.abs(value).toFixed(2) : "$" + value.toFixed(2)) : "";
+    }
+
+    function openRouterPeriod(label, key) {
+        return root.openRouterUsage && typeof root.openRouterUsage[key] === "number" ? label + " " + root.openRouterAmount(root.openRouterUsage[key]) : "";
+    }
+
+    function openRouterExit(exitCode) {
+        if (root.openRouterTimedOut) return;
+        root.openRouterLoading = false;
+        if (exitCode !== 0) {
+            var stderr = String(root.openRouterStderr || "").toLowerCase();
+            root.openRouterStatus = /not configured|not logged in|no credentials/.test(stderr) ? "OpenRouter is not configured. Run opentracker login openrouter, then retry." : !root.openRouterStarted ? "OpenTracker CLI is not installed. Install it, then retry." : /unknown command|unknown subcommand|unknown provider/.test(stderr) ? "Update OpenTracker to add OpenRouter support." : "Could not load OpenRouter usage. Check the API key and try again.";
+            return;
+        }
+        try {
+            root.openRouterUsage = root.normalizeOpenRouter(JSON.parse(root.openRouterBuffer));
+            root.openRouterStatus = "";
+        } catch (error) {
+            root.openRouterUsage = null;
+            root.openRouterStatus = "OpenTracker returned OpenRouter data this view cannot read. Update it, then retry.";
+        }
+    }
+
+    function fetchOpenRouter() {
+        if (root.openRouterLoading || root.openRouterAwaitingExit) return false;
+        root.openRouterLoading = true;
+        root.openRouterStatus = "Loading OpenRouter usage…";
+        root.openRouterUsage = null;
+        root.openRouterBuffer = "";
+        root.openRouterStderr = "";
+        root.openRouterStarted = false;
+        root.openRouterTimedOut = false;
+        procOpenRouter.running = true;
+        if (procOpenRouter.running) openRouterWatchdog.restart();
+        else { root.openRouterLoading = false; root.openRouterStatus = "OpenTracker CLI could not start. Install it, then retry."; }
+        return true;
     }
 
     function secondaryUsage(usage) {
@@ -1378,6 +1474,20 @@ PluginComponent {
         }
     }
 
+    Process {
+        id: procOpenRouter
+        command: ["opentracker", "fetch", "openrouter"]
+        stdout: SplitParser { splitMarker: ""; onRead: data => { root.openRouterBuffer += data; } }
+        stderr: SplitParser { onRead: line => { root.openRouterStderr = (root.openRouterStderr + line + "\n").slice(-4096); } }
+        onStarted: root.openRouterStarted = true
+        onExited: exitCode => {
+            var staleExit = root.openRouterTimedOut || root.openRouterAwaitingExit;
+            root.openRouterAwaitingExit = false;
+            if (staleExit) { root.openRouterTimedOut = false; return; }
+            root.openRouterExit(exitCode);
+        }
+    }
+
     Timer { id: watchdogGo; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("opencode-go", procOpencode) }
     Timer { id: watchdogZen; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("opencode-zen", procOpencodeZen) }
     Timer { id: watchdogCodex; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("codex", procOpenai) }
@@ -1391,6 +1501,20 @@ PluginComponent {
             root.subscriptionsAwaitingExit = true;
             root.subscriptionsFailure("Subscription lookup timed out. Try again.");
             procSubscriptions.running = false;
+        }
+    }
+    Timer {
+        id: openRouterWatchdog
+        interval: root.fetchTimeoutMs
+        repeat: false
+        onTriggered: {
+            var pid = Number(procOpenRouter.processId);
+            root.openRouterTimedOut = true;
+            root.openRouterAwaitingExit = isFinite(pid) && pid > 0;
+            if (root.openRouterAwaitingExit) procOpenRouter.signal(9);
+            else procOpenRouter.running = false;
+            root.openRouterLoading = false;
+            root.openRouterStatus = "OpenRouter request timed out. Try again.";
         }
     }
 
@@ -2047,7 +2171,7 @@ PluginComponent {
                             StyledButton {
                                 id: tabDelegate
                                 required property var modelData
-                                property bool isActive: root.activeTab === tabDelegate.modelData.id
+                                property bool isActive: !root.openRouterExpanded && root.activeTab === tabDelegate.modelData.id
                                 height: Theme.buttonHeightXS
                                 width: tabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
                                 color: isActive ? Theme.surfaceContainerHigh : "transparent"
@@ -2056,6 +2180,7 @@ PluginComponent {
                                 Accessible.name: tabDelegate.modelData.text
                                 Accessible.selected: isActive
                                 onClicked: {
+                                    root.openRouterExpanded = false;
                                     root.activeTab = tabDelegate.modelData.id;
                                     root.errorMessage = root.currentError();
                                     if (root.activeTab === "opencode" && root.localStatsEnabled)
@@ -2098,6 +2223,21 @@ PluginComponent {
                                 }
                             }
                         }
+                        StyledButton {
+                            width: openRouterTabLabel.implicitWidth + Theme.spacingXS * 2
+                            height: Theme.buttonHeightXS
+                            color: root.openRouterExpanded ? Theme.surfaceContainerHigh : "transparent"
+                            radius: Theme.cornerRadius
+                            objectName: "openRouterToggle"
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selected: root.openRouterExpanded
+                            Accessible.name: "OpenRouter spending"
+                            onClicked: {
+                                root.openRouterExpanded = !root.openRouterExpanded;
+                                if (root.openRouterExpanded && !root.openRouterUsage && !root.openRouterLoading && !root.openRouterStatus) root.fetchOpenRouter();
+                            }
+                            StyledText { id: openRouterTabLabel; anchors.centerIn: parent; text: "OpenRouter"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText }
+                        }
                     }
 
                     StyledRect {
@@ -2106,7 +2246,7 @@ PluginComponent {
                         readonly property string family: root.activeTab === "openai" ? "codex" : "claude"
                         readonly property bool partialFailure: root.providerErrors[family] === "partial"
                         readonly property bool fullFailure: root.providerError(family) !== "" && !partialFailure
-                        visible: !contentWrapper.preferencesExpanded && root.activeTab !== "opencode" && root.currentProviders().length > 0 && (partialFailure || fullFailure)
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.activeTab !== "opencode" && root.currentProviders().length > 0 && (partialFailure || fullFailure)
                         height: Math.max(partialMessage.implicitHeight, partialActions.implicitHeight) + Theme.spacingS * 2
                         radius: Theme.cornerRadius
                         color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.12)
@@ -2161,7 +2301,7 @@ PluginComponent {
                         id: emptyProviderErrors
                         width: parent.width
                         spacing: Theme.spacingXS
-                        visible: !contentWrapper.preferencesExpanded && root.currentError() !== ""
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.currentError() !== ""
 
                         Repeater {
                             model: ["opencode-go", "opencode-zen", "codex", "claude"]
@@ -2215,7 +2355,7 @@ PluginComponent {
                     Column {
                         width: parent.width
                         spacing: Theme.spacingXXS
-                        visible: !contentWrapper.preferencesExpanded && root.activeTab === "opencode" && root.localStatsEnabled
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.activeTab === "opencode" && root.localStatsEnabled
                             && (!!root.localStats || root.localStatsLoading || root.localStatsError !== "")
                         Component.onCompleted: {
                             if (root.activeTab === "opencode" && root.localStatsEnabled)
@@ -2278,7 +2418,7 @@ PluginComponent {
                         height: errCol.implicitHeight + Theme.spacingM * 2
                         radius: Theme.cornerRadius
                         color: Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.15)
-                        visible: !contentWrapper.preferencesExpanded && root.currentError() !== "" && root.currentProviders().length === 0
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.currentError() !== "" && root.currentProviders().length === 0
                             && !(root.activeTab === "opencode" && (root.providerError("opencode-go") !== "" || root.providerError("opencode-zen") !== ""))
                             && !(root.activeTab === "openai" && root.providerError("codex") !== "")
                             && !(root.activeTab === "claude" && root.providerError("claude") !== "")
@@ -2309,7 +2449,7 @@ PluginComponent {
 
                     // Loading
                     StyledText {
-                        visible: !contentWrapper.preferencesExpanded && root.isLoading && root.currentProviders().length === 0
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.isLoading && root.currentProviders().length === 0
                         text: "Fetching usage data..."
                         font.pixelSize: Theme.fontSizeMedium
                         color: Theme.surfaceVariantText
@@ -2317,13 +2457,47 @@ PluginComponent {
                         horizontalAlignment: Text.AlignHCenter
                     }
 
+                    Column {
+                        width: parent.width
+                        spacing: Theme.spacingXXS
+                        visible: !contentWrapper.preferencesExpanded && root.openRouterExpanded
+                        DCommonWidgets.DButton { objectName: "openRouterRefresh"; text: root.openRouterLoading ? "Loading…" : "Refresh OpenRouter usage"; enabled: !root.openRouterLoading; onClicked: root.fetchOpenRouter() }
+                        StyledText { width: parent.width; visible: root.openRouterStatus !== ""; text: root.openRouterStatus; font.pixelSize: Theme.fontSizeSmall; color: root.openRouterLoading ? Theme.surfaceVariantText : Theme.warning; wrapMode: Text.WordWrap }
+                            Repeater {
+                                model: root.openRouterUsage ? [root.openRouterUsage] : []
+                                StyledRect {
+                                    required property var modelData
+                                    width: parent.width
+                                    height: openRouterInfo.implicitHeight + Theme.spacingS * 2
+                                    radius: Theme.cornerRadius
+                                    color: Theme.surfaceContainerHigh
+                                    Column {
+                                        id: openRouterInfo
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.margins: Theme.spacingS
+                                        spacing: Theme.spacingXXS
+                                        StyledText { visible: typeof modelData.spendUsd === "number"; text: "Total usage " + root.openRouterAmount(modelData.spendUsd); font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText }
+                                        StyledText { visible: root.openRouterPeriod("Daily", "dailySpendUsd") !== ""; text: root.openRouterPeriod("Daily", "dailySpendUsd"); font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceVariantText }
+                                        StyledText { visible: root.openRouterPeriod("Weekly", "weeklySpendUsd") !== ""; text: root.openRouterPeriod("Weekly", "weeklySpendUsd"); font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceVariantText }
+                                        StyledText { visible: root.openRouterPeriod("Monthly", "monthlySpendUsd") !== ""; text: root.openRouterPeriod("Monthly", "monthlySpendUsd"); font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceVariantText }
+                                        StyledText { visible: typeof modelData.limitUsd === "number"; text: "Limit " + root.openRouterAmount(modelData.limitUsd); font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceVariantText }
+                                        StyledText { visible: typeof modelData.remainingUsd === "number"; text: root.openRouterAmount(modelData.remainingUsd) + " remaining"; font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceVariantText }
+                                        StyledText { visible: modelData.hasLimit === false; text: "No spending cap"; font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceVariantText }
+                                        StyledText { visible: typeof modelData.limitReset === "string" && modelData.limitReset !== ""; text: "Limit cadence: " + modelData.limitReset; font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceVariantText }
+                                        StyledText { visible: typeof modelData.includesByok === "boolean"; text: modelData.includesByok ? "Limit includes BYOK spending" : "Limit excludes BYOK spending"; font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceVariantText }
+                                    }
+                                }
+                            }
+                    }
                     // Account cards share one bounded scroll area.
                     Column {
                         id: subscriptionsPanel
                         objectName: "subscriptionsPanel"
                         width: parent.width
                         spacing: Theme.spacingXS
-                        visible: !contentWrapper.preferencesExpanded && root.activeTab === "openai"
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.activeTab === "openai"
                         StyledButton {
                             id: subscriptionsToggle
                             objectName: "subscriptionsToggle"
@@ -2410,6 +2584,46 @@ PluginComponent {
                             }
                         }
                     }
+                    Row {
+                        width: parent.width
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.activeTab === "openai" && accountCardsFlickable.accounts.length > 0
+                        StyledText { text: "Codex accounts"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceVariantText; anchors.verticalCenter: parent.verticalCenter; width: parent.width - compactToggle.width }
+                        DCommonWidgets.DButton {
+                            id: compactToggle
+                            objectName: "codexCompactToggle"
+                            text: root.codexCompact ? "Show cards" : "Compact view"
+                            onClicked: root.codexCompact = !root.codexCompact
+                        }
+                    }
+                    DCommonWidgets.DFlickable {
+                        id: compactAccountsFlickable
+                        objectName: "codexCompactAccounts"
+                        width: parent.width
+                        readonly property var accounts: root.currentProviders()
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.activeTab === "openai" && root.codexCompact && accounts.length > 0 && !root.subscriptionsExpanded
+                        height: visible ? Math.min(compactAccountsColumn.implicitHeight, 180, Math.max(0, contentWrapper.popoutBodyBudget > 0 ? contentWrapper.popoutBodyBudget - 120 : 180)) : 0
+                        contentWidth: width
+                        contentHeight: compactAccountsColumn.implicitHeight
+                        clip: true
+                        showScrollBar: contentHeight > height
+                        fadeEdges: contentHeight > height
+                        Column {
+                            id: compactAccountsColumn
+                            width: compactAccountsFlickable.width
+                            spacing: Theme.spacingXXS
+                            Repeater {
+                                model: compactAccountsFlickable.accounts
+                                Row {
+                                    required property var modelData
+                                    width: compactAccountsColumn.width
+                                    height: Theme.buttonHeightXS + Theme.spacingS
+                                    spacing: Theme.spacingXS
+                                    StyledText { width: parent.width - accountDetails.width - parent.spacing; text: root.sourceName(modelData) + " · " + root.compactAccountSummary(modelData) + (root.sourceUpdatedLabel(root.sourceIdOf(modelData)) ? " · " + (root.sourceIsStale(root.sourceIdOf(modelData)) ? "stale " : "") + root.sourceUpdatedLabel(root.sourceIdOf(modelData)) : ""); font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceText; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
+                                    DCommonWidgets.DButton { id: accountDetails; objectName: "codexAccountDetails"; text: "Details"; onClicked: root.codexCompact = false }
+                                }
+                            }
+                        }
+                    }
                     DCommonWidgets.DFlickable {
                         id: accountCardsFlickable
                         readonly property var accounts: root.currentProviders()
@@ -2435,7 +2649,7 @@ PluginComponent {
                             return Math.max(0, contentWrapper.popoutBodyBudget - reserved);
                         }
                         width: parent.width
-                        visible: !contentWrapper.preferencesExpanded && accounts.length > 0 && !(root.activeTab === "openai" && root.subscriptionsExpanded)
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && accounts.length > 0 && !(root.activeTab === "openai" && (root.subscriptionsExpanded || root.codexCompact))
                         height: Math.min(accountCardsColumn.implicitHeight, cardLimit, availableHeight)
                         contentWidth: width
                         contentHeight: accountCardsColumn.implicitHeight

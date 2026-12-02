@@ -23,6 +23,28 @@ test("account cards collapse by stable source ID and use one bounded viewport", 
     assert.doesNotMatch(source, /DCommonWidgets\.DFlickable \{\n\s*id: resetExpiryFlickable/);
 });
 
+test("Codex compact view summarizes reported windows and restores cards for details", () => {
+    assert.match(source, /objectName: "codexCompactToggle"/);
+    assert.match(source, /objectName: "codexCompactAccounts"/);
+    assert.match(source, /objectName: "codexAccountDetails"/);
+    assert.match(source, /function compactAccountSummary\(item\)[\s\S]*?root\.providerUsageWindows\("codex"/);
+    assert.match(source, /root\.codexCompact \? "Show cards" : "Compact view"/);
+    assert.match(source, /onClicked: root\.codexCompact = false/);
+    assert.match(source, /root\.subscriptionsExpanded \|\| root\.codexCompact/);
+});
+
+test("OpenRouter fetch is on demand and validates reported USD amounts and limit semantics", () => {
+    assert.match(source, /objectName: "openRouterToggle"/);
+    assert.match(source, /command: \["opentracker", "fetch", "openrouter"\]/);
+    assert.match(source, /root\.openRouterExpanded && !root\.openRouterUsage && !root\.openRouterLoading/);
+    assert.match(source, /usage\.hasLimit === false/);
+    assert.match(source, /No spending cap/);
+    assert.match(source, /!root\.openRouterExpanded && root\.activeTab === tabDelegate\.modelData\.id/);
+    assert.match(source, /root\.openRouterExpanded = false;[\s\S]*?root\.activeTab = tabDelegate\.modelData\.id/);
+    assert.match(source, /!root\.openRouterExpanded && root\.currentError\(\)/);
+    assert.match(source, /!root\.openRouterExpanded && root\.activeTab === "openai"/);
+});
+
 function functionSource(name) {
     const start = source.indexOf(`function ${name}(`);
     assert.notEqual(start, -1, `missing QML function ${name}`);
@@ -63,10 +85,29 @@ function makeRoot() {
     for (const key of ["providerErrors", "providerTimes", "clockNow", "refreshIntervalMs", "fetchActive", "fetchTimeouts", "fetchAwaitingExit", "fetchStarted", "fetchStderr", "pendingFetches", "isLoading", "activeTab", "localStatsEnabled", "localStats", "localStatsLoading", "localStatsError", "localStatsBuffer", "localStatsStderr", "localStatsStarted", "localStatsAwaitingExit", "localStatsUpdatedAt", "interactionActive", "barSourceWindows", "claudeProviders", "claudeError"])
         Object.defineProperty(globals, key, { get: () => root[key], set: value => { root[key] = value; } });
     const context = vm.createContext(globals);
-    const names = ["isResetArray", "resetCreditsOf", "resetExpiryInfo", "parseProviderOutput", "inspectFamilyOutput", "normalizeFamilyOutput", "commitFamilyOutput", "markFamilyStale", "sourceIdOf", "sourceKind", "sourceName", "maskAccountEmail", "emailParts", "maskEmailParts", "safeUsage", "sourceFetching", "sourceUpdatedLabel", "sourceIsStale", "sourceError", "sourceHint", "sourceRecoveryCommand", "availableSourceWindows", "selectedSourceWindowKey", "setSourceWindow", "sourceUsageWindow", "sourceWindowLabel", "validSourceId", "mergeProviders", "setProviderError", "finishFetch", "providerError", "providerHint", "providerRecoveryCommand", "classifyProviderFailure", "appendFetchStderr", "markFetchStarted", "providerUpdatedAt", "providerIsStale", "providerUpdatedLabel", "providerBalanceText", "barProviderText", "primaryUsage", "secondaryUsage", "tertiaryUsage", "claudeUsageWindow", "providerUsageWindows", "validNumber", "validUsageWindow", "hasZenBalance", "getUsageColor", "formatProviderName", "providerLogoPath", "providerTab", "currentProviders", "currentError", "normalizeBarSources", "legacyBarSources", "isBarSourceSelected", "toggleBarSource", "normalizeBarSourceWindows", "selectedWindowKey", "availableBarWindows", "barUsageWindow", "barWindowLabel", "setBarSourceWindow", "setLocalStatsEnabled", "selectBarProviders", "primaryLabel", "barTooltipText", "formatTimeUntil", "startFetch", "refreshProvider", "timeoutFetch", "savePluginSetting", "setUsageDisplayMode", "setNotificationsEnabled", "setEmailMaskMode", "setEmailMaskFill", "setEmailMaskCount", "setShowBarLabels", "setZenBalanceThreshold", "displayPercent", "alertWindows", "alertState", "alertPrefs", "removeAlertReservation", "removeAlertReservationForProvider", "saveAlertState", "baselineAlertSource", "evaluateProviderAlerts", "startNextAlert", "finishAlert", "localDayBounds", "parseLocalStats", "ensureLocalStats", "invalidateLocalStatsForDay", "refreshLocalStats", "finishLocalStats", "localStatsMissingBinary", "localStatsNeedsUpgrade", "timeoutLocalStats"];
+    const names = ["isResetArray", "resetCreditsOf", "resetExpiryInfo", "normalizeOpenRouter", "openRouterAmount", "openRouterPeriod", "openRouterExit", "fetchOpenRouter", "parseProviderOutput", "inspectFamilyOutput", "normalizeFamilyOutput", "commitFamilyOutput", "markFamilyStale", "sourceIdOf", "sourceKind", "sourceName", "maskAccountEmail", "emailParts", "maskEmailParts", "safeUsage", "sourceFetching", "sourceUpdatedLabel", "sourceIsStale", "sourceError", "sourceHint", "sourceRecoveryCommand", "availableSourceWindows", "selectedSourceWindowKey", "setSourceWindow", "sourceUsageWindow", "sourceWindowLabel", "validSourceId", "mergeProviders", "setProviderError", "finishFetch", "providerError", "providerHint", "providerRecoveryCommand", "classifyProviderFailure", "appendFetchStderr", "markFetchStarted", "providerUpdatedAt", "providerIsStale", "providerUpdatedLabel", "providerBalanceText", "barProviderText", "primaryUsage", "secondaryUsage", "tertiaryUsage", "claudeUsageWindow", "providerUsageWindows", "validNumber", "validUsageWindow", "hasZenBalance", "getUsageColor", "formatProviderName", "providerLogoPath", "providerTab", "currentProviders", "currentError", "normalizeBarSources", "legacyBarSources", "isBarSourceSelected", "toggleBarSource", "normalizeBarSourceWindows", "selectedWindowKey", "availableBarWindows", "barUsageWindow", "barWindowLabel", "setBarSourceWindow", "setLocalStatsEnabled", "selectBarProviders", "primaryLabel", "barTooltipText", "formatTimeUntil", "startFetch", "refreshProvider", "timeoutFetch", "savePluginSetting", "setUsageDisplayMode", "setNotificationsEnabled", "setEmailMaskMode", "setEmailMaskFill", "setEmailMaskCount", "setShowBarLabels", "setZenBalanceThreshold", "displayPercent", "alertWindows", "alertState", "alertPrefs", "removeAlertReservation", "removeAlertReservationForProvider", "saveAlertState", "baselineAlertSource", "evaluateProviderAlerts", "startNextAlert", "finishAlert", "localDayBounds", "parseLocalStats", "ensureLocalStats", "invalidateLocalStatsForDay", "refreshLocalStats", "finishLocalStats", "localStatsMissingBinary", "localStatsNeedsUpgrade", "timeoutLocalStats"];
     for (const name of names) root[name] = vm.runInContext(`(${functionSource(name)})`, context);
     return root;
 }
+
+test("OpenRouter preserves zero spend and distinguishes uncapped from unknown limits", () => {
+    const root = makeRoot();
+    const zero = root.normalizeOpenRouter([{ provider: "openrouter", usage: { currency: "USD", dailySpendUsd: 0, spendUsd: 0, limitUsd: null, hasLimit: false, limitReset: "daily", includesByok: true } }]);
+    assert.equal(zero.dailySpendUsd, 0);
+    assert.equal(root.openRouterPeriod("Daily", "dailySpendUsd"), "");
+    root.openRouterUsage = zero;
+    assert.equal(root.openRouterPeriod("Daily", "dailySpendUsd"), "Daily $0.00");
+    assert.equal(zero.hasLimit, false);
+    assert.equal(root.openRouterAmount(zero.remainingUsd), "");
+    const overspent = root.normalizeOpenRouter([{ provider: "openrouter", usage: { currency: "USD", remainingUsd: -0.25 } }]);
+    assert.equal(root.openRouterAmount(overspent.remainingUsd), "-$0.25");
+    const unknown = root.normalizeOpenRouter([{ provider: "openrouter", usage: { currency: "USD" } }]);
+    assert.equal(unknown.hasLimit, undefined);
+    assert.equal(unknown.limitUsd, undefined);
+    assert.throws(() => root.normalizeOpenRouter([{ provider: "openrouter", usage: { currency: "USD", limitUsd: 10, hasLimit: false } }]));
+    assert.throws(() => root.normalizeOpenRouter([{ provider: "openrouter", usage: { currency: "USD", hasLimit: true } }]));
+    assert.throws(() => root.normalizeOpenRouter([{ provider: "openrouter", usage: { currency: "USD", dailySpendUsd: -1 } }]));
+});
 
 test("parses quota providers and Zen balance without treating it as quota", () => {
     const root = makeRoot();

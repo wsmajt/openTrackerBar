@@ -3,7 +3,7 @@
 <img width="579" height="694" alt="obraz" src="https://raw.githubusercontent.com/wsmajt/openTrackerBar/refs/heads/main/Screenshot.png" />
 
 
-[DankMaterialShell](https://github.com/DankMaterialShell/DankMaterialShell) plugin that tracks Opencode Go usage limits, Opencode Zen balance, and OpenAI Codex and Claude usage limits via the [opentracker](https://github.com/wsmajt/opentracker) CLI.
+[DankMaterialShell](https://github.com/DankMaterialShell/DankMaterialShell) plugin that tracks Opencode Go usage limits, Opencode Zen balance, and OpenAI Codex and Claude usage limits, plus OpenRouter key spending, via the [opentracker](https://github.com/wsmajt/opentracker) CLI.
 
 ## Requirements
 
@@ -22,13 +22,16 @@ Alternatively, find OpenTrackerBar by searching in DMS Settings → Plugins, or 
 ## Setup
 
 ```bash
-opentracker login opencode-go
-# Log in via browser, export Netscape cookies to ~/.config/opentracker/opencode-cookies.txt
+opentracker login opencode
+# Sign in at the page that opens; OpenTracker imports the session cookies
+# automatically and stores them in the system keyring. If the account has
+# more than one workspace, choose one from the list during login.
+
 opentracker fetch opencode-go
-# First run will prompt for your workspace ID
+# Go usage limits for the selected workspace
 
 opentracker fetch opencode-zen
-# Check your Zen balance after configuring access in opentracker
+# Zen balance; uses the same OpenCode login
 
 opentracker fetch codex
 # Shows OpenAI/Codex primary and secondary usage windows
@@ -39,7 +42,7 @@ opentracker fetch claude
 
 ## Usage
 
-Enable the `OpenTrackerBar` plugin in DankMaterialShell settings. Click the widget and switch between the Opencode, Codex, and Claude tabs. The Opencode tab groups Go usage limits and the Zen pay-as-you-go balance.
+Enable the `OpenTrackerBar` plugin in DankMaterialShell settings. Click the widget and switch between the Opencode, Codex, and Claude tabs, or open the OpenRouter spending panel from the tab row. The Opencode tab groups Go usage limits and the Zen pay-as-you-go balance.
 
 - Zen shows a dollar balance, not a usage percentage. A zero balance is displayed as `$0.00`.
 - Automatic refresh uses the configured interval; manual refresh adds `--force`.
@@ -63,6 +66,8 @@ Account identifiers are retained in local DMS plugin settings and alert state to
 
 Each account card can be collapsed and expanded individually with the chevron button on the card, keeping a long account list readable. Collapse state is kept per account until the widget reloads; it is not saved as a preference. The popout caps the account list at the combined height of its first three account cards, and lower when the screen has less room; cards beyond that scroll.
 
+On the Codex tab, the account list header has a **Compact view** toggle. It replaces the cards with one line per account showing the account label, each reported window's remaining percentage, its reset time when known, and the account's last update time, marked stale when applicable. Each line carries a **Details** button that returns to the card view; the toggle then reads **Show cards**. The compact list scrolls within its own bounded area, and opening the Subscriptions disclosure hides it until it is closed. Like collapse state, the compact choice is not saved as a preference and resets when the widget reloads.
+
 Codex cards show available banked resets when opentracker reports them; an unknown count is not treated as zero. This information is read-only: the widget does not provide or execute a reset action.
 
 Reported expiry dates are listed separately for each reset and highlighted red when five hours or less remain. A missing expiry is unknown; an explicit `null` means no expiry. Some providers may not return a complete list.
@@ -74,6 +79,16 @@ Each entry shows a billing cadence such as monthly or annual when the service re
 In the popout preferences, choose whether email labels show a short prefix or the full domain, and select the masking character and its length. Domain mode reveals the email provider, but not the account's local part.
 
 You can also hide all provider labels in the bar, leaving only icons and values. Cards and tooltips remain unchanged.
+
+### OpenRouter spending
+
+Next to the Opencode, Codex, and Claude tabs, an **OpenRouter** tab button opens an on-demand spending panel. It stays highlighted while open, the other tabs deselect, and picking any of them closes the panel. Opening the panel starts a fetch when it has no data and no status message yet; a **Refresh OpenRouter usage** button in the panel re-runs the fetch whenever one is not already running and reads `Loading…` while it runs. OpenRouter data is never requested during periodic quota refreshes, and it is not part of bar pinning or notifications.
+
+It requires an `opentracker` build supporting `opentracker fetch openrouter` and an OpenRouter API key configured through opentracker: save one with `opentracker login openrouter` or set `OPENTRACKER_OPENROUTER_API_KEY`. The key is handled by opentracker, not by this plugin.
+
+The panel lists what OpenRouter reports for the current key, as dollar amounts: lifetime **Total usage**, **Daily**, **Weekly**, and **Monthly** spends, a **Limit** line and a separate amount **remaining**, each shown when reported, and **No spending cap** when the key is explicitly uncapped. A **Limit cadence** line appears when a reset cadence is reported, and a BYOK line states whether bring-your-own-key spending counts toward the limit. A reported zero is shown as `$0.00`; a missing line means OpenRouter did not report the value.
+
+Failures show inside the panel only, leaving quota data and periodic refreshes untouched: an unconfigured key says to run `opentracker login openrouter`, and a missing CLI, a CLI too old to know the command, a timeout, or output this view cannot read each show their own message.
 
 ### Display and notifications
 
