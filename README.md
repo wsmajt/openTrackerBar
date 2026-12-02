@@ -67,6 +67,10 @@ Codex cards show available banked resets when opentracker reports them; an unkno
 
 Reported expiry dates are listed separately for each reset and highlighted red when five hours or less remain. A missing expiry is unknown; an explicit `null` means no expiry. Some providers may not return a complete list.
 
+The Codex tab also has a **Subscriptions** disclosure you can open on demand. It runs `opentracker subscriptions codex` and lists the subscription entries the command reports, one per ChatGPT workspace. It requires an `opentracker` build supporting the command and a configured CLIProxyAPI management key. The data is requested when you open the disclosure, not during periodic quota refreshes. Workspaces without a confirmed subscription date are not listed. A failed, timed-out, or unreadable read, including one from an installed CLI too old to know the command, shows an error inside the disclosure only; quota data and refreshes are untouched.
+
+Each entry shows a billing cadence such as monthly or annual when the service reports one. A live-confirmed renewal is shown as a planned renewal with its date; a live-confirmed non-renewal shows the access end date and states it does not auto-renew. With no renewal flag, only the period end date is confirmed, and renewal stays unconfirmed. The disclosure is read-only: it shows no exact next-payment dates and offers no renewal or payment actions.
+
 In the popout preferences, choose whether email labels show a short prefix or the full domain, and select the masking character and its length. Domain mode reveals the email provider, but not the account's local part.
 
 You can also hide all provider labels in the bar, leaving only icons and values. Cards and tooltips remain unchanged.

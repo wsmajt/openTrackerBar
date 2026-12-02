@@ -70,6 +70,18 @@ PluginComponent {
     property real localStatsUpdatedAt: 0
     property bool localStatsAwaitingExit: false
     property bool localStatsStarted: false
+    property bool subscriptionsExpanded: false
+    property bool subscriptionsLoading: false
+    property string subscriptionsStatus: ""
+    property var subscriptionsRows: []
+    property string subscriptionsBuffer: ""
+    property real subscriptionsUpdatedAt: 0
+    property bool subscriptionsSucceeded: false
+    property bool subscriptionsStarted: false
+    property bool subscriptionsAwaitingExit: false
+    property bool subscriptionsTimedOut: false
+    property string subscriptionsStderr: ""
+    property int subscriptionsTimeoutMs: 35000
 
     // === Settings ===
     property int refreshIntervalMs: {
@@ -370,6 +382,91 @@ PluginComponent {
 
     function setShowBarLabels(enabled) {
         return typeof enabled === "boolean" && root.savePluginSetting("showBarLabels", enabled);
+    }
+
+    function subscriptionSemantics(row) {
+        if (!row || typeof row !== "object") return { dateLabel: "Period ends", renewalLabel: "Renewal unconfirmed" };
+        if (row.source === "live" && typeof row.willRenew === "boolean")
+            return row.willRenew ? { dateLabel: "Planned renewal", renewalLabel: "" } : { dateLabel: "Access until", renewalLabel: "Does not auto-renew" };
+        return { dateLabel: "Period ends", renewalLabel: "Renewal unconfirmed" };
+    }
+
+    function normalizeSubscriptions(data) {
+        if (!Array.isArray(data)) throw new Error("Expected a list");
+        var rows = data.filter(function (row) {
+            return row && typeof row === "object" && !Array.isArray(row) && typeof row.accountId === "string" && typeof row.activeUntil === "string" && Number.isFinite(Date.parse(row.activeUntil)) && (row.source === "live" || row.source === "token");
+        }).map(function (row) {
+        return { plan: typeof row.plan === "string" ? row.plan : "", activeUntil: row.activeUntil, willRenew: typeof row.willRenew === "boolean" ? row.willRenew : null, source: row.source, billingPeriod: typeof row.billingPeriod === "string" ? row.billingPeriod : "" };
+        });
+        if (data.length && !rows.length) throw new Error("No valid rows");
+        return rows;
+    }
+
+    function subscriptionsDate(value) {
+        if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value) || !Number.isFinite(Date.parse(value))) return "";
+        return Qt.formatDateTime(new Date(value), "d MMM yyyy");
+    }
+
+    function subscriptionTitle(row, index) {
+        var title = row.plan || "Codex subscription " + (index + 1);
+        if (!row.plan) return title;
+        var matches = root.subscriptionsRows.filter(function (candidate) { return candidate.plan === row.plan; });
+        return matches.length > 1 ? title + " " + (index + 1) : title;
+    }
+
+    function subscriptionExitIsStale(timedOut, awaitingExit) {
+        return timedOut === true || awaitingExit === true;
+    }
+
+    function openSubscriptions() {
+        root.subscriptionsExpanded = !root.subscriptionsExpanded;
+        if (!root.subscriptionsExpanded) return;
+        if (root.subscriptionsAwaitingExit) {
+            root.subscriptionsStatus = "Previous lookup is still stopping. Try again shortly.";
+            return;
+        }
+        if (root.subscriptionsLoading || (root.subscriptionsSucceeded && Date.now() - root.subscriptionsUpdatedAt < 15 * 60 * 1000)) return;
+        root.subscriptionsRows = [];
+        root.subscriptionsStatus = "Loading subscriptions…";
+        root.subscriptionsBuffer = "";
+        root.subscriptionsStderr = "";
+        root.subscriptionsStarted = false;
+        root.subscriptionsAwaitingExit = false;
+        root.subscriptionsTimedOut = false;
+        root.subscriptionsLoading = true;
+        procSubscriptions.running = true;
+        if (procSubscriptions.running) subscriptionsWatchdog.restart();
+        else root.subscriptionsFailure("OpenTracker CLI could not start. Install or update it, then try again.");
+    }
+
+    function subscriptionsFailure(message) {
+        root.subscriptionsLoading = false;
+        root.subscriptionsRows = [];
+        root.subscriptionsStatus = message;
+        root.subscriptionsUpdatedAt = 0;
+        root.subscriptionsSucceeded = false;
+        subscriptionsWatchdog.stop();
+    }
+
+    function finishSubscriptions(exitCode) {
+        if (root.subscriptionsTimedOut) return;
+        subscriptionsWatchdog.stop();
+        root.subscriptionsLoading = false;
+        if (exitCode !== 0) {
+            var oldCommand = /unknown command.*subscriptions|unknown subcommand.*subscriptions|unknown flag.*subscriptions/i.test(root.subscriptionsStderr);
+            root.subscriptionsFailure(!root.subscriptionsStarted || oldCommand ? "Subscriptions need a newer OpenTracker CLI. Update it, then try again." : "Could not load subscriptions. Try again.");
+            return;
+        }
+        try {
+            var rows = root.normalizeSubscriptions(JSON.parse(root.subscriptionsBuffer));
+            root.subscriptionsRows = rows;
+            var partialWarning = /^Warning: some Codex subscription data is unavailable\./m.test(root.subscriptionsStderr);
+            root.subscriptionsStatus = partialWarning ? "Some subscription data is unavailable." : rows.length ? "" : "No subscriptions found.";
+            root.subscriptionsUpdatedAt = Date.now();
+            root.subscriptionsSucceeded = true;
+        } catch (error) {
+            root.subscriptionsFailure("OpenTracker returned subscription data this view cannot read. Update it, then try again.");
+        }
     }
 
     function setZenBalanceThreshold(value) {
@@ -1264,10 +1361,38 @@ PluginComponent {
         }
     }
 
+    Process {
+        id: procSubscriptions
+        command: ["opentracker", "subscriptions", "codex"]
+        stdout: SplitParser { splitMarker: ""; onRead: data => { root.subscriptionsBuffer += data; } }
+        stderr: SplitParser { onRead: line => { root.subscriptionsStderr = (root.subscriptionsStderr + line + "\n").slice(-4096); } }
+        onStarted: root.subscriptionsStarted = true
+        onExited: exitCode => {
+            var staleExit = root.subscriptionExitIsStale(root.subscriptionsTimedOut, root.subscriptionsAwaitingExit);
+            root.subscriptionsAwaitingExit = false;
+            if (staleExit) {
+                root.subscriptionsTimedOut = false;
+                return;
+            }
+            root.finishSubscriptions(exitCode);
+        }
+    }
+
     Timer { id: watchdogGo; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("opencode-go", procOpencode) }
     Timer { id: watchdogZen; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("opencode-zen", procOpencodeZen) }
     Timer { id: watchdogCodex; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("codex", procOpenai) }
     Timer { id: watchdogClaude; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("claude", procClaude) }
+    Timer {
+        id: subscriptionsWatchdog
+        interval: root.subscriptionsTimeoutMs
+        repeat: false
+        onTriggered: {
+            root.subscriptionsTimedOut = true;
+            root.subscriptionsAwaitingExit = true;
+            root.subscriptionsFailure("Subscription lookup timed out. Try again.");
+            procSubscriptions.running = false;
+        }
+    }
 
     function refresh(force) {
         root.startFetch("opencode-go", procOpencode, force);
@@ -2193,6 +2318,98 @@ PluginComponent {
                     }
 
                     // Account cards share one bounded scroll area.
+                    Column {
+                        id: subscriptionsPanel
+                        objectName: "subscriptionsPanel"
+                        width: parent.width
+                        spacing: Theme.spacingXS
+                        visible: !contentWrapper.preferencesExpanded && root.activeTab === "openai"
+                        StyledButton {
+                            id: subscriptionsToggle
+                            objectName: "subscriptionsToggle"
+                            width: parent.width
+                            height: Theme.buttonHeightXS + Theme.spacingS
+                            color: Theme.surfaceContainerHigh
+                            radius: Theme.cornerRadius
+                            Accessible.name: "Subscriptions"
+                            onClicked: root.openSubscriptions()
+                            Row {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spacingS
+                                anchors.rightMargin: Theme.spacingS
+                                spacing: Theme.spacingXS
+                                StyledText { text: root.subscriptionsExpanded ? "⌄" : "›"; font.pixelSize: Theme.fontSizeLarge; color: Theme.surfaceText; anchors.verticalCenter: parent.verticalCenter }
+                                StyledText { text: "Subscriptions"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText; anchors.verticalCenter: parent.verticalCenter }
+                            }
+                        }
+                        DCommonWidgets.DFlickable {
+                            id: subscriptionRowsFlickable
+                            readonly property real availableRowsHeight: {
+                                if (contentWrapper.popoutBodyBudget <= 0) return 180;
+                                var panelIndex = mainCol.children.indexOf(subscriptionsPanel);
+                                var siblings = mainCol.children.slice(0, panelIndex).filter(function (child) { return child.visible && child.height > 0; });
+                                var reserved = 0;
+                                for (var i = 0; i < siblings.length; i++) reserved += siblings[i].height;
+                                if (siblings.length > 0) reserved += siblings.length * mainCol.spacing;
+                                return Math.max(0, contentWrapper.popoutBodyBudget - reserved - subscriptionsToggle.height - Theme.spacingM * 3);
+                            }
+                            width: parent.width
+                            height: visible ? Math.min(subscriptionRowsColumn.implicitHeight, 180, availableRowsHeight) : 0
+                            visible: root.subscriptionsExpanded
+                            contentWidth: width
+                            contentHeight: subscriptionRowsColumn.implicitHeight
+                            clip: true
+                            showScrollBar: contentHeight > height
+                            fadeEdges: contentHeight > height
+                            Column {
+                                id: subscriptionRowsColumn
+                                width: subscriptionRowsFlickable.width
+                                spacing: Theme.spacingXS
+                            StyledText {
+                                width: subscriptionRowsColumn.width
+                                visible: root.subscriptionsStatus !== ""
+                                text: root.subscriptionsStatus
+                                font.pixelSize: Theme.fontSizeSmall
+                                color: root.subscriptionsLoading ? Theme.surfaceVariantText : Theme.warning
+                                wrapMode: Text.WordWrap
+                            }
+                            Repeater {
+                                model: root.subscriptionsRows
+                                StyledRect {
+                                    required property var modelData
+                                    required property int index
+                                    width: subscriptionRowsColumn.width
+                                    height: subscriptionInfo.implicitHeight + Theme.spacingS * 2
+                                    radius: Theme.cornerRadius
+                                    color: Theme.surfaceContainerHigh
+                                    Column {
+                                        id: subscriptionInfo
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.margins: Theme.spacingS
+                                        spacing: Theme.spacingXXS
+                                        StyledText { width: parent.width; text: root.subscriptionTitle(modelData, index); font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText; elide: Text.ElideRight }
+                                        StyledText { width: parent.width; visible: modelData.billingPeriod !== ""; text: modelData.billingPeriod; font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceVariantText }
+                                        StyledText {
+                                            width: parent.width
+                                            text: root.subscriptionSemantics(modelData).dateLabel + ": " + root.subscriptionsDate(modelData.activeUntil)
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: Theme.surfaceVariantText
+                                        }
+                                        StyledText {
+                                            width: parent.width
+                                            visible: root.subscriptionSemantics(modelData).renewalLabel !== ""
+                                            text: root.subscriptionSemantics(modelData).renewalLabel
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: Theme.surfaceVariantText
+                                        }
+                                    }
+                                }
+                            }
+                            }
+                        }
+                    }
                     DCommonWidgets.DFlickable {
                         id: accountCardsFlickable
                         readonly property var accounts: root.currentProviders()
@@ -2218,7 +2435,7 @@ PluginComponent {
                             return Math.max(0, contentWrapper.popoutBodyBudget - reserved);
                         }
                         width: parent.width
-                        visible: !contentWrapper.preferencesExpanded && accounts.length > 0
+                        visible: !contentWrapper.preferencesExpanded && accounts.length > 0 && !(root.activeTab === "openai" && root.subscriptionsExpanded)
                         height: Math.min(accountCardsColumn.implicitHeight, cardLimit, availableHeight)
                         contentWidth: width
                         contentHeight: accountCardsColumn.implicitHeight
