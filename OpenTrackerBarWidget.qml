@@ -858,7 +858,7 @@ PluginComponent {
         if (provider === "codex-aggregate")
             provider = "codex";
         if (provider === "opencode" || provider === "opencode-go" || provider === "opencode-zen") {
-            return isLight ? "icons/opencode-go-dark.svg" : "icons/opencode-go-light.svg";
+            return isLight ? "icons/opencode-go-light.svg" : "icons/opencode-go-dark.svg";
         }
         if (provider === "openai" || provider === "codex") {
             return isLight ? "icons/codex-dark.svg" : "icons/codex-light.svg";
@@ -878,19 +878,13 @@ PluginComponent {
         if (provider === "cursor")
             return isLight ? "icons/cursor-dark.svg" : "icons/cursor-light.svg";
         if (provider === "antigravity")
-            return "icons/antigravity.svg";
+            return isLight ? "icons/antigravity-dark.svg" : "icons/antigravity-light.svg";
         return "";
     }
 
-    function providerLogoSvg(svg, foreground, secondary) {
-        if (typeof svg !== "string" || !svg.includes("<svg") || !/^#[0-9a-f]{6}$/i.test(foreground) || !/^#[0-9a-f]{6}$/i.test(secondary))
-            return "";
-        // Change only known paint attributes. Keep the SVG paths, clipping and
-        // white luminance masks intact; no effect layer or raster recoloring.
-        return svg.replace(/\bfill=(['"])(#202124|#fff(?:fff)?|black|#4b4646|#cfcecd|#f1ecec|#211e1e|#26251e|#edecec)\1/gi, function (match, quote, paint) {
-            var accent = /^(#4b4646|#cfcecd)$/i.test(paint);
-            return "fill=" + quote + (accent ? secondary : foreground) + quote;
-        });
+    function providerLogoRenderSource(iconSource, graphicsApi) {
+        var isOpenCode = iconSource.indexOf("opencode-go-") !== -1;
+        return graphicsApi !== GraphicsInfo.Software && !isOpenCode ? iconSource.replace(/-dark\.svg$/, "-light.svg") : iconSource;
     }
 
     component ProviderMark: Item {
@@ -899,25 +893,18 @@ PluginComponent {
         property real markSize: Theme.iconSizeSmall
         width: markSize
         height: markSize
-        property string svgText: ""
-        onIconSourceChanged: svgText = ""
-        FileView {
-            id: svgFile
-            path: providerMark.iconSource === "" ? "" : Qt.resolvedUrl(providerMark.iconSource)
-            blockWrites: true
-            onLoaded: providerMark.svgText = text()
-            onLoadFailed: providerMark.svgText = ""
-        }
         Image {
             anchors.fill: parent
-            source: {
-                var svg = root.providerLogoSvg(providerMark.svgText, Theme.surfaceText.toString(), Theme.surfaceVariantText.toString());
-                return svg === "" ? providerMark.iconSource : "data:image/svg+xml," + encodeURIComponent(svg);
-            }
+            source: root.providerLogoRenderSource(providerMark.iconSource, GraphicsInfo.api)
             sourceSize.width: providerMark.width
             sourceSize.height: providerMark.height
             fillMode: Image.PreserveAspectFit
             smooth: true
+            layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
+            layer.effect: MultiEffect {
+                colorization: 1.0
+                colorizationColor: Theme.surfaceText
+            }
         }
     }
 

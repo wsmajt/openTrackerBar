@@ -190,9 +190,9 @@ test("provider tab assets use the same theme tint and horizontal overflow contro
     assert.match(tabs, /providerTabs\.ensureTabVisible\(tabDelegate\)/);
     assert.match(tabs, /providerTabs\.ensureTabVisible\(extraViewTabDelegate\)/);
     const mark = source.slice(source.indexOf("component ProviderMark:"), source.indexOf("readonly property bool standaloneViewActive"));
-    assert.match(mark, /providerLogoSvg\(providerMark\.svgText, Theme\.surfaceText\.toString\(\), Theme\.surfaceVariantText\.toString\(\)\)/);
-    assert.match(mark, /data:image\/svg\+xml/);
-    assert.doesNotMatch(mark, /MultiEffect|maskSource/);
+    assert.match(mark, /source: root\.providerLogoRenderSource\(providerMark\.iconSource, GraphicsInfo\.api\)/);
+    assert.match(mark, /MultiEffect/);
+    assert.doesNotMatch(mark, /maskSource|providerLogoSvg|data:image\/svg\+xml/);
     assert.match(tabs, /ProviderMark \{[\s\S]*?iconSource: root\.providerLogoPath\("deepseek"\)/);
     assert.match(source, /function setScrollFraction\(fraction\)[\s\S]*?Math\.max\(0, Math\.min\(1, fraction\)\)/);
     assert.match(source, /onContentXChanged:[\s\S]*?contentX > maximum/);
