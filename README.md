@@ -7,7 +7,7 @@
 
 ## Requirements
 
-- [opentracker-cli](https://aur.archlinux.org/packages/opentracker-cli): `yay -S opentracker-cli`
+- OpenTracker CLI `1.6.0` or newer: [source](https://github.com/wsmajt/opentracker) or [AUR](https://aur.archlinux.org/packages/opentracker-cli). Check the installed version with `opentracker version`.
 
 ## Install
 
@@ -42,7 +42,7 @@ opentracker fetch claude
 
 ## Usage
 
-Enable the `OpenTrackerBar` plugin in DankMaterialShell settings. Click the widget and switch between the Opencode, Codex, and Claude tabs, or open the OpenRouter spending panel or the experimental Z.ai usage panel from the tab row. The Opencode tab groups Go usage limits and the Zen pay-as-you-go balance.
+Enable `OpenTrackerBar` in DankMaterialShell settings. Click the widget and scroll the provider row horizontally. Cursor sits alongside Kimi. The fixed **⋯** menu on the right opens **Subscriptions**, **History**, and **Reminders** in the same panel. Select any provider to return to its usage view. The OpenCode tab groups Go quota and the Zen pay-as-you-go balance.
 
 - Zen shows a dollar balance, not a usage percentage. A zero balance is displayed as `$0.00`.
 - Automatic refresh uses the configured interval; manual refresh adds `--force`.
@@ -159,6 +159,10 @@ These offline tests exercise the plugin's JavaScript helpers with synthetic fixt
 **Copilot** shows the personal GitHub billing report for the current UTC month, without inferring an included allowance or percent remaining. Supply a classic GitHub PAT through `OPENTRACKER_COPILOT_TOKEN`. Organization-managed seats are not included.
 
 **Kimi** shows experimental Kimi Code quota windows, not Moonshot billing. Configure `OPENTRACKER_KIMI_ACCESS_TOKEN` and, for an international account, set `OPENTRACKER_KIMI_REGION=global`. The CLI accepts `OPENTRACKER_KIMI_API_KEY` as an experimental fallback. Both views fetch on demand; neither has been validated against a live plan in this development environment.
+
+### Cursor usage (experimental, Linux)
+
+The **Cursor** tab reads personal plan usage through `opentracker fetch cursor` when opened. Run `cursor-agent login` before opening or refreshing the tab. OpenTracker uses that sign-in without importing browser cookies or changing the CLI's settings. The card shows the reported usage percentage and cycle date when available, or reported plan spend without a percentage. It is not part of periodic quota refreshes. The integration uses an undocumented endpoint and has been tested with fixtures, not a live account in this development environment.
 
 ### Subscriptions, history and reminders
 
