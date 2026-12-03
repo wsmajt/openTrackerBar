@@ -8,6 +8,7 @@
 ## Requirements
 
 - OpenTracker CLI `1.6.0` or newer: [source](https://github.com/wsmajt/opentracker) or [AUR](https://aur.archlinux.org/packages/opentracker-cli). Check the installed version with `opentracker version`.
+- The Antigravity tab in the upcoming OpenTrackerBar `1.6.1` release requires OpenTracker CLI `1.6.1` and a signed-in `agy` `1.5.22` or newer.
 
 ## Install
 
@@ -163,6 +164,12 @@ These offline tests exercise the plugin's JavaScript helpers with synthetic fixt
 ### Cursor usage (experimental, Linux)
 
 The **Cursor** tab reads personal plan usage through `opentracker fetch cursor` when opened. Run `cursor-agent login` before opening or refreshing the tab. OpenTracker uses that sign-in without importing browser cookies or changing the CLI's settings. The card shows the reported usage percentage and cycle date when available, or reported plan spend without a percentage. It is not part of periodic quota refreshes. The integration uses an undocumented endpoint and has been tested with fixtures, not a live account in this development environment.
+
+### Antigravity usage (experimental)
+
+Open **Antigravity** after installing and signing in to Google's `agy` CLI (`1.5.22` or newer). Select refresh to retrieve reported five-hour and weekly limits by model group. This starts the CLI's `usage` subcommand, which may initialize its configured plugins and MCP servers but does not start a conversation. The tab does not combine groups, guess missing readings or refresh automatically.
+
+Run `agy usage --output-format json` to check the source report directly. OpenTracker excludes Antigravity from `fetch all`, skips the usage cache, and does not record its readings in local history. This integration is experimental and has been tested with fixtures, not a live account in this development environment.
 
 ### Subscriptions, history and reminders
 

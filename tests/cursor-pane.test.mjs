@@ -33,7 +33,7 @@ test("Cursor pane loads only when selected and uses the existing theme-aware log
 test("Cursor is grouped with provider tabs and utilities are outside the scroller", () => {
     const tabs = widget.slice(widget.indexOf("id: providerTabRow"), widget.indexOf("id: partialAccountsBanner"));
     const ids = [...tabs.matchAll(/"id": "([a-z]+)"/g)].map(match => match[1]);
-    assert.deepEqual(ids.slice(-3), ["copilot", "kimi", "cursor"]);
+    assert.deepEqual(ids.slice(-4), ["copilot", "kimi", "cursor", "antigravity"]);
     assert.ok(!ids.some(id => ["subscriptions", "history", "reminders"].includes(id)));
     const menu = widget.slice(widget.indexOf('objectName: "utilityMenu"'), widget.indexOf("function paneAvailableHeight"));
     assert.deepEqual([...menu.matchAll(/"id":\s*"([a-z]+)"/g)].map(match => match[1]), ["subscriptions", "history", "reminders"]);

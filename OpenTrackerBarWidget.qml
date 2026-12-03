@@ -877,6 +877,8 @@ PluginComponent {
             return isLight ? "icons/deepseek-dark.svg" : "icons/deepseek-light.svg";
         if (provider === "cursor")
             return isLight ? "icons/cursor-dark.svg" : "icons/cursor-light.svg";
+        if (provider === "antigravity")
+            return "icons/antigravity.svg";
         return "";
     }
 
@@ -955,11 +957,17 @@ PluginComponent {
             iconSource: root.providerLogoPath("cursor")
         }
     }
+    Component {
+        id: antigravityProviderMark
+        ProviderMark {
+            iconSource: root.providerLogoPath("antigravity")
+        }
+    }
 
     readonly property bool standaloneViewActive: root.openRouterExpanded || root.zaiExpanded || root.deepSeekExpanded || root.extraView !== ""
 
     function selectExtraView(view) {
-        if (["copilot", "kimi", "subscriptions", "reminders", "history", "cursor"].indexOf(view) === -1)
+        if (["copilot", "kimi", "subscriptions", "reminders", "history", "cursor", "antigravity"].indexOf(view) === -1)
             return false;
         root.openRouterExpanded = false;
         root.zaiExpanded = false;
@@ -3559,6 +3567,11 @@ PluginComponent {
                                         "label": "Cursor",
                                         "logo": "cursor"
                                     },
+                                    {
+                                        "id": "antigravity",
+                                        "label": "Antigravity",
+                                        "logo": "antigravity"
+                                    },
                                 ]
                                 StyledButton {
                                     id: extraViewTabDelegate
@@ -4143,6 +4156,25 @@ PluginComponent {
                             });
                             item.active = Qt.binding(function () {
                                 return cursorPaneLoader.visible;
+                            });
+                        }
+                    }
+                    Loader {
+                        id: antigravityPaneLoader
+                        objectName: "antigravityPaneLoader"
+                        width: parent.width
+                        active: root.extraView === "antigravity" || status === Loader.Ready
+                        source: Qt.resolvedUrl("AntigravityPane.qml")
+                        visible: !contentWrapper.preferencesExpanded && root.extraView === "antigravity"
+                        height: item ? item.implicitHeight : 0
+                        onLoaded: {
+                            item.objectName = "antigravityPane";
+                            item.providerMarkComponent = antigravityProviderMark;
+                            item.availableHeight = Qt.binding(function () {
+                                return contentWrapper.paneAvailableHeight(antigravityPaneLoader);
+                            });
+                            item.active = Qt.binding(function () {
+                                return antigravityPaneLoader.visible;
                             });
                         }
                     }

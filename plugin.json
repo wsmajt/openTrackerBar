@@ -2,7 +2,7 @@
   "id": "openTrackerBar",
   "name": "OpenTrackerBar",
   "description": "Track AI usage limits, subscriptions, API balances and spending via the OpenTracker CLI",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "author": "smajt",
   "icon": "monitoring",
   "type": "widget",
