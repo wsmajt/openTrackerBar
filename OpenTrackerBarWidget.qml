@@ -72,14 +72,21 @@ PluginComponent {
     property bool localStatsAwaitingExit: false
     property bool localStatsStarted: false
     property bool subscriptionsExpanded: false
-    property bool codexCompact: false
-    property string codexAccountSort: "default"
-    property string accountAliasStatus: ""
+    property bool codexCompact: pluginData && pluginData.codexCompact === true
+    property string codexAccountSort: pluginData && ["default", "headroom", "reset"].indexOf(pluginData.codexAccountSort) !== -1 ? pluginData.codexAccountSort : "default"
+    property string accountAttentionFilter: pluginData && ["all", "fresh", "exhausted", "stale", "unknown"].indexOf(pluginData.accountAttentionFilter) !== -1 ? pluginData.accountAttentionFilter : "all"
+    property string accountGroupFilter: "all"
+    property string pendingAccountFocus: ""
     property bool openRouterExpanded: false
     property bool zaiExpanded: false
+    property bool deepSeekExpanded: false
+    property string extraView: ""
     property bool openRouterLoading: false
     property string openRouterStatus: ""
     property var openRouterUsage: null
+    property string openRouterSourceId: ""
+    property string openRouterObservedAt: ""
+    property bool openRouterStale: false
     property string openRouterBuffer: ""
     property string openRouterStderr: ""
     property bool openRouterStarted: false
@@ -633,7 +640,63 @@ PluginComponent {
             return isLight ? "icons/codex-dark.svg" : "icons/codex-light.svg";
         }
         if (provider === "claude") return "icons/claude.svg";
+        if (provider === "copilot") return "icons/copilot.svg";
+        if (provider === "kimi") return "icons/kimi.svg";
+        if (provider === "openrouter") return "icons/openrouter.svg";
+        if (provider === "zai") return "icons/zai.svg";
+        if (provider === "deepseek") return "icons/deepseek.svg";
         return "";
+    }
+
+    component ProviderMark: Item {
+        id: providerMark
+        required property string iconSource
+        property real markSize: Theme.iconSizeSmall
+        width: markSize
+        height: markSize
+        Rectangle {
+            id: markTint
+            anchors.fill: parent
+            color: Theme.surfaceText
+            visible: false
+        }
+        Image {
+            id: markMask
+            anchors.fill: parent
+            source: providerMark.iconSource
+            sourceSize.width: providerMark.width
+            sourceSize.height: providerMark.height
+            fillMode: Image.PreserveAspectFit
+            visible: false
+        }
+        MultiEffect {
+            anchors.fill: parent
+            source: markTint
+            maskEnabled: true
+            maskSource: markMask
+            maskThresholdMin: 0
+            maskSpreadAtMin: 0
+            autoPaddingEnabled: false
+        }
+    }
+
+    readonly property bool standaloneViewActive: root.openRouterExpanded || root.zaiExpanded || root.deepSeekExpanded || root.extraView !== ""
+
+    function selectExtraView(view) {
+        if (["copilot", "kimi", "subscriptions", "reminders", "history"].indexOf(view) === -1) return false;
+        root.openRouterExpanded = false;
+        root.zaiExpanded = false;
+        root.deepSeekExpanded = false;
+        root.extraView = root.extraView === view ? "" : view;
+        return true;
+    }
+
+    function selectLegacyView(view) {
+        root.extraView = "";
+        root.openRouterExpanded = view === "openrouter" ? !root.openRouterExpanded : false;
+        root.zaiExpanded = view === "zai" ? !root.zaiExpanded : false;
+        root.deepSeekExpanded = view === "deepseek" ? !root.deepSeekExpanded : false;
+        if (view === "openrouter" && root.openRouterExpanded && !root.openRouterUsage && !root.openRouterLoading && !root.openRouterStatus) root.fetchOpenRouter();
     }
 
     function providerTab(provider) {
@@ -818,6 +881,70 @@ PluginComponent {
         });
     }
 
+    function setCodexCompact(enabled) {
+        if (typeof enabled !== "boolean") return false;
+        return root.savePluginSetting("codexCompact", enabled);
+    }
+
+    function setCodexAccountSort(mode) {
+        if (["default", "headroom", "reset"].indexOf(mode) === -1) return false;
+        return root.savePluginSetting("codexAccountSort", mode);
+    }
+
+    function accountPace(item) {
+        var id = root.sourceIdOf(item);
+        if (!item || !item.usage || root.sourceIsStale(id)) return null;
+        var updated = root.providerUpdatedAt(id);
+        if (!updated || root.clockNow - updated > Math.min(root.refreshIntervalMs * 2, 10 * 60 * 1000)) return null;
+        var window = root.barUsageWindow(id, item.usage);
+        if (!window || typeof window.resetsAt !== "string") return null;
+        var duration = root.validNumber(window.windowSeconds);
+        var end = Date.parse(window.resetsAt);
+        if (duration === null || duration <= 0 || !Number.isFinite(end)) return null;
+        var start = end - duration * 1000;
+        if (root.clockNow <= start || root.clockNow >= end || root.clockNow - updated > 10 * 60 * 1000) return null;
+        var elapsedPercent = (root.clockNow - start) / (end - start) * 100;
+        var usedPercent = root.validNumber(window.usedPercent);
+        if (usedPercent === null || usedPercent < 0 || usedPercent > 100) return null;
+        return usedPercent / elapsedPercent;
+    }
+
+    function accountGroup(item) {
+        var groups = root.pluginData && root.pluginData.accountGroups;
+        var value = groups && groups[root.sourceIdOf(item)];
+        return typeof value === "string" ? value : "";
+    }
+
+    function setAccountGroup(item, value) {
+        var group = typeof value === "string" ? value.trim() : "";
+        if (group.length > 32 || /[\u0000-\u001f\u007f<>]/.test(group)) return false;
+        var next = Object.assign({}, root.pluginData && root.pluginData.accountGroups || {});
+        var id = root.sourceIdOf(item);
+        if (group) next[id] = group; else delete next[id];
+        return root.savePluginSetting("accountGroups", next);
+    }
+
+    function accountAttention(item) {
+        var id = root.sourceIdOf(item);
+        if (root.sourceIsStale(id)) return "stale";
+        if (!root.providerUpdatedAt(id)) return "unknown";
+        var windows = root.providerUsageWindows(root.sourceKind(id), item && item.usage);
+        if (!windows.length) return "unknown";
+        return windows.some(function (entry) { return Number(entry.window.usedPercent) >= 100; }) ? "exhausted" : "fresh";
+    }
+
+    function accountMatchesFilters(item) {
+        var attention = root.accountAttentionFilter;
+        if (attention !== "all" && root.accountAttention(item) !== attention) return false;
+        var group = root.accountGroupFilter;
+        return group === "all" || root.accountGroup(item).toLowerCase() === group.toLowerCase();
+    }
+
+    function setAccountAttentionFilter(filter) {
+        if (["all", "fresh", "exhausted", "stale", "unknown"].indexOf(filter) === -1) return false;
+        return root.savePluginSetting("accountAttentionFilter", filter);
+    }
+
     function normalizeOpenRouter(data) {
         if (!Array.isArray(data)) throw new Error("Expected a list");
         var rows = data.filter(function (item) { return item && typeof item === "object" && !Array.isArray(item) && item.provider === "openrouter" && item.usage && typeof item.usage === "object" && !Array.isArray(item.usage); }).map(function (item) {
@@ -851,6 +978,64 @@ PluginComponent {
         return rows[0];
     }
 
+    function validOpenRouterSourceId(value) {
+        return typeof value === "string" && /^v1-[0-9a-f]{64}$/.test(value);
+    }
+
+    function normalizeOpenRouterReport(report) {
+        if (!report || report.schemaVersion !== 1 || !Array.isArray(report.observations) || !Array.isArray(report.errors))
+            throw new Error("Invalid normalized report");
+        var matches = report.observations.filter(function (entry) { return entry && entry.provider === "openrouter"; });
+        if (matches.length !== 1) throw new Error("Expected one OpenRouter observation");
+        var observation = matches[0];
+        var observedAt = observation ? Date.parse(observation.observedAt) : NaN;
+        if (!observation || (observation.sourceId !== null && !root.validOpenRouterSourceId(observation.sourceId)) || typeof observation.observedAt !== "string" || !Number.isFinite(observedAt) || observedAt > Date.now() || Date.now() - observedAt > 10 * 60 * 1000)
+            throw new Error("Invalid OpenRouter snapshot");
+        var usage = { currency: "USD" };
+        var fields = { "": "spendUsd", daily: "dailySpendUsd", weekly: "weeklySpendUsd", monthly: "monthlySpendUsd" };
+        (Array.isArray(observation.amounts) ? observation.amounts : []).forEach(function (amount) {
+            if (!amount || amount.currency !== "USD") return;
+            var period = amount.period === undefined || amount.period === null ? "" : amount.period;
+            var cadence = observation.billing && typeof observation.billing.limitReset === "string" ? observation.billing.limitReset : "";
+            var cadenceMatches = period === "" || (["daily", "weekly", "monthly"].indexOf(period) !== -1 && period === cadence);
+            var key = amount.kind === "spend" ? fields[period] : amount.kind === "limit" && cadenceMatches ? "limitUsd" : amount.kind === "remaining" && cadenceMatches ? "remainingUsd" : "";
+            if (!key) return;
+            var value = root.validNumber(amount.value);
+            if (value === null) throw new Error("Invalid OpenRouter amount");
+            if (usage[key] !== undefined) throw new Error("Duplicate OpenRouter amount");
+            usage[key] = value;
+        });
+        var billing = observation.billing;
+        if (billing && typeof billing === "object" && !Array.isArray(billing)) {
+            if (billing.hasLimit !== undefined) usage.hasLimit = billing.hasLimit;
+            if (billing.limitReset !== undefined) usage.limitReset = billing.limitReset;
+            if (billing.includesByok !== undefined) usage.includesByok = billing.includesByok;
+        }
+        return { usage: root.normalizeOpenRouter([{ provider: "openrouter", usage: usage }]), sourceId: observation.sourceId || "", observedAt: observation.observedAt };
+    }
+
+    function matchingOpenRouterFailureSource(report) {
+        if (!report || !Array.isArray(report.errors)) return "";
+        var failure = report.errors.find(function (entry) { return entry && entry.provider === "openrouter"; });
+        return failure && root.validOpenRouterSourceId(failure.sourceId) ? failure.sourceId : "";
+    }
+
+    function openRouterReportFailure(message, report) {
+        var failedSource = root.matchingOpenRouterFailureSource(report);
+        root.openRouterLoading = false;
+        if (root.openRouterUsage && root.openRouterSourceId && failedSource === root.openRouterSourceId) {
+            root.openRouterStale = true;
+            root.openRouterStatus = "Showing stale OpenRouter usage. " + message;
+        } else {
+            root.openRouterUsage = null;
+            root.openRouterSourceId = "";
+            root.openRouterObservedAt = "";
+            root.openRouterStale = false;
+            root.openRouterStatus = message;
+        }
+        openRouterWatchdog.stop();
+    }
+
     function openRouterAmount(value) {
         return typeof value === "number" ? (value < 0 ? "-$" + Math.abs(value).toFixed(2) : "$" + value.toFixed(2)) : "";
     }
@@ -862,17 +1047,28 @@ PluginComponent {
     function openRouterExit(exitCode) {
         if (root.openRouterTimedOut) return;
         root.openRouterLoading = false;
+        var report;
+        try { report = JSON.parse(root.openRouterBuffer); } catch (error) { report = null; }
         if (exitCode !== 0) {
             var stderr = String(root.openRouterStderr || "").toLowerCase();
-            root.openRouterStatus = /not configured|not logged in|no credentials/.test(stderr) ? "OpenRouter is not configured. Run opentracker login openrouter, then retry." : !root.openRouterStarted ? "OpenTracker CLI is not installed. Install it, then retry." : /unknown command|unknown subcommand|unknown provider/.test(stderr) ? "Update OpenTracker to add OpenRouter support." : "Could not load OpenRouter usage. Check the API key and try again.";
+            var message = /not configured|not logged in|no credentials/.test(stderr) ? "OpenRouter is not configured. Run opentracker login openrouter, then retry." : !root.openRouterStarted ? "OpenTracker CLI is not installed. Install it, then retry." : /unknown command|unknown subcommand|unknown provider/.test(stderr) ? "Update OpenTracker to add OpenRouter support." : "Could not load OpenRouter usage. Check the API key and try again.";
+            root.openRouterReportFailure(message, report);
             return;
         }
         try {
-            root.openRouterUsage = root.normalizeOpenRouter(JSON.parse(root.openRouterBuffer));
+            var snapshot = root.normalizeOpenRouterReport(report);
+            var sameSourceFailure = root.matchingOpenRouterFailureSource(report) === snapshot.sourceId;
+            if (sameSourceFailure) {
+                root.openRouterReportFailure("The provider returned an incomplete report. Try again.", report);
+                return;
+            }
+            root.openRouterUsage = snapshot.usage;
+            root.openRouterSourceId = snapshot.sourceId;
+            root.openRouterObservedAt = snapshot.observedAt;
+            root.openRouterStale = false;
             root.openRouterStatus = "";
         } catch (error) {
-            root.openRouterUsage = null;
-            root.openRouterStatus = "OpenTracker returned OpenRouter data this view cannot read. Update it, then retry.";
+            root.openRouterReportFailure("OpenTracker returned OpenRouter data this view cannot read. Update it, then retry.", report);
         }
     }
 
@@ -880,11 +1076,11 @@ PluginComponent {
         if (root.openRouterLoading || root.openRouterAwaitingExit) return false;
         root.openRouterLoading = true;
         root.openRouterStatus = "Loading OpenRouter usage…";
-        root.openRouterUsage = null;
         root.openRouterBuffer = "";
         root.openRouterStderr = "";
         root.openRouterStarted = false;
         root.openRouterTimedOut = false;
+        root.openRouterStale = false;
         procOpenRouter.running = true;
         if (procOpenRouter.running) openRouterWatchdog.restart();
         else { root.openRouterLoading = false; root.openRouterStatus = "OpenTracker CLI could not start. Install it, then retry."; }
@@ -1117,7 +1313,7 @@ PluginComponent {
         }
         if (!item)
             return;
-        if (!root.notificationsEnabled || state.sourcePrefs[provider] !== prefs) {
+        if (root.sourceAlertsMuted(provider) || !root.notificationsEnabled || state.sourcePrefs[provider] !== prefs) {
             root.removeAlertReservationForProvider(state, provider);
             root.baselineAlertSource(state, provider, item.usage);
             root.saveAlertState(state);
@@ -1182,6 +1378,25 @@ PluginComponent {
         root.saveAlertState(state);
     }
 
+    function sourceAlertsMuted(sourceId) {
+        var mutes = root.pluginData && root.pluginData.accountAlertMutes;
+        return root.validSourceId(sourceId) && !!(mutes && mutes[sourceId] === true);
+    }
+
+    function setSourceAlertsMuted(sourceId, muted) {
+        if (!root.validSourceId(sourceId) || typeof muted !== "boolean") return false;
+        var mutes = Object.assign({}, root.pluginData && root.pluginData.accountAlertMutes || {});
+        if (muted) mutes[sourceId] = true; else delete mutes[sourceId];
+        if (!root.savePluginSetting("accountAlertMutes", mutes)) return false;
+        var state = root.alertState();
+        root.removeAlertReservationForProvider(state, sourceId);
+        root.alertQueue = root.alertQueue.filter(function (entry) { return entry.provider !== sourceId; });
+        var item = root.providers.find(function (entry) { return root.sourceIdOf(entry) === sourceId; });
+        if (item) root.baselineAlertSource(state, sourceId, item.usage);
+        root.saveAlertState(state);
+        return true;
+    }
+
     function removeAlertReservationForProvider(state, provider) {
         state.pending = state.pending.filter(function (pending) { return pending.provider !== provider; });
     }
@@ -1193,7 +1408,7 @@ PluginComponent {
             var candidate = root.alertQueue[0];
             var candidateState = root.alertState();
             var reservation = candidateState.pending.find(function (pending) { return pending.token === candidate.token; });
-            if (root.notificationsEnabled && candidate.prefs === root.alertPrefs() && reservation && reservation.prefs === candidate.prefs)
+            if (root.notificationsEnabled && !root.sourceAlertsMuted(candidate.provider) && candidate.prefs === root.alertPrefs() && reservation && reservation.prefs === candidate.prefs)
                 break;
             root.alertQueue = root.alertQueue.slice(1);
             root.removeAlertReservation(candidateState, candidate.token);
@@ -1221,7 +1436,7 @@ PluginComponent {
             var state = root.alertState();
             var reservation = state.pending.find(function (pending) { return pending.token === record.token; });
             var currentPrefs = root.alertPrefs();
-            var current = root.notificationsEnabled && record.prefs === currentPrefs && reservation && reservation.prefs === record.prefs;
+            var current = root.notificationsEnabled && !root.sourceAlertsMuted(record.provider) && record.prefs === currentPrefs && reservation && reservation.prefs === record.prefs;
             if (exitCode === 0 && !timedOut && !root.alertTimedOut && current) {
                 state.sources[record.provider] = record.desired;
                 state.sourcePrefs[record.provider] = record.prefs;
@@ -1562,7 +1777,7 @@ PluginComponent {
 
     Process {
         id: procOpenRouter
-        command: ["opentracker", "fetch", "openrouter"]
+        command: ["opentracker", "fetch", "openrouter", "--force", "--format", "normalized", "--include-source"]
         stdout: SplitParser { splitMarker: ""; onRead: data => { root.openRouterBuffer += data; } }
         stderr: SplitParser { onRead: line => { root.openRouterStderr = (root.openRouterStderr + line + "\n").slice(-4096); } }
         onStarted: root.openRouterStarted = true
@@ -1600,6 +1815,10 @@ PluginComponent {
             if (root.openRouterAwaitingExit) procOpenRouter.signal(9);
             else procOpenRouter.running = false;
             root.openRouterLoading = false;
+            root.openRouterUsage = null;
+            root.openRouterSourceId = "";
+            root.openRouterObservedAt = "";
+            root.openRouterStale = false;
             root.openRouterStatus = "OpenRouter request timed out. Try again.";
         }
     }
@@ -1709,19 +1928,10 @@ PluginComponent {
                             anchors.verticalCenter: parent.verticalCenter
                         }
 
-                        Image {
+                        ProviderMark {
                             id: barProviderLogo
-                            width: Theme.iconSizeSmall
-                            height: Theme.iconSizeSmall
-                            source: root.providerLogoPath(barProviderDelegate.modelData.provider)
-                            sourceSize.width: Theme.iconSizeSmall
-                            sourceSize.height: Theme.iconSizeSmall
-                            fillMode: Image.PreserveAspectFit
-                            layer.enabled: true
-                            layer.effect: MultiEffect {
-                                colorization: 1
-                                colorizationColor: Theme.surfaceText
-                            }
+                            iconSource: root.providerLogoPath(barProviderDelegate.modelData.provider)
+                            markSize: Theme.iconSizeSmall
                             anchors.verticalCenter: parent.verticalCenter
                         }
 
@@ -1883,20 +2093,61 @@ PluginComponent {
                     ? Math.min(mainCol.implicitHeight, popoutBodyBudget)
                     : mainCol.implicitHeight
                 property bool preferencesExpanded: false
+                property bool accountFiltersExpanded: false
                 property string zenThresholdDraft: "1.00"
                 property bool zenThresholdInvalid: false
                 property string copiedProvider: ""
                 property var collapsedAccounts: ({})
 
+                function paneAvailableHeight(loader) {
+                    if (contentWrapper.popoutBodyBudget <= 0) return 420;
+                    var index = mainCol.children.indexOf(loader);
+                    var siblings = mainCol.children.slice(0, index).filter(function (child) { return child.visible && child.height > 0; });
+                    var reserved = 0;
+                    for (var i = 0; i < siblings.length; i++) reserved += siblings[i].height;
+                    if (siblings.length > 0) reserved += siblings.length * mainCol.spacing;
+                    return Math.max(0, contentWrapper.popoutBodyBudget - reserved - Theme.spacingM * 2);
+                }
+
+                Timer {
+                    id: accountFocusTimer
+                    interval: 80
+                    repeat: false
+                    onTriggered: {
+                        var sourceId = root.pendingAccountFocus;
+                        if (!sourceId) return;
+                        for (var i = 0; i < accountCardsColumn.children.length; i++) {
+                            var card = accountCardsColumn.children[i];
+                            if (card && card.sourceId === sourceId) {
+                                accountCardsFlickable.contentY = Math.max(0, card.y - Theme.spacingS);
+                                card.forceActiveFocus();
+                                root.pendingAccountFocus = "";
+                                return;
+                            }
+                        }
+                        root.pendingAccountFocus = "";
+                    }
+                }
+
+                function focusAccount(sourceId) {
+                    if (typeof sourceId !== "string" || !sourceId) return;
+                    root.pendingAccountFocus = sourceId;
+                    root.accountGroupFilter = "all";
+                    root.setAccountAttentionFilter("all");
+                    root.setCodexCompact(false);
+                    accountFocusTimer.restart();
+                }
+
                 function accountCollapsed(item) {
-                    return !!collapsedAccounts[root.sourceIdOf(item)];
+                    var saved = root.pluginData && root.pluginData.collapsedAccounts;
+                    return !!(saved && saved[root.sourceIdOf(item)]);
                 }
 
                 function toggleAccount(item) {
-                    var next = Object.assign({}, collapsedAccounts);
+                    var next = Object.assign({}, root.pluginData && root.pluginData.collapsedAccounts || {});
                     var key = root.sourceIdOf(item);
                     if (next[key]) delete next[key]; else next[key] = true;
-                    collapsedAccounts = next;
+                    root.savePluginSetting("collapsedAccounts", next);
                 }
 
                 function windowOptions(provider, usage) {
@@ -2256,11 +2507,50 @@ PluginComponent {
                     }
                     }
 
-                    Row {
+                    Flickable {
                         id: providerTabs
-                        visible: !contentWrapper.preferencesExpanded && !root.zaiExpanded
+                        visible: !contentWrapper.preferencesExpanded
                         width: parent.width
-                        spacing: Theme.spacingXS
+                        height: providerTabRow.implicitHeight + 4
+                        contentWidth: providerTabRow.implicitWidth
+                        contentHeight: height
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickableDirection: Flickable.HorizontalFlick
+                        onContentXChanged: {
+                            var maximum = Math.max(0, contentWidth - width);
+                            if (contentX < 0 || contentX > maximum)
+                                contentX = Math.max(0, Math.min(contentX, maximum));
+                        }
+                        onMovementEnded: contentX = Math.max(0, Math.min(contentX, Math.max(0, contentWidth - width)))
+                        maximumFlickVelocity: 1800
+
+                        function ensureTabVisible(item) {
+                            var left = item.x;
+                            var right = left + item.width;
+                            if (left < contentX) contentX = left;
+                            else if (right > contentX + width) contentX = right - width;
+                            contentX = Math.max(0, Math.min(contentX, Math.max(0, contentWidth - width)));
+                        }
+
+                        function setScrollFraction(fraction) {
+                            var maximum = Math.max(0, contentWidth - width);
+                            var boundedFraction = Math.max(0, Math.min(1, fraction));
+                            contentX = maximum * boundedFraction;
+                        }
+
+                        WheelHandler {
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            onWheel: event => {
+                                var delta = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y;
+                                providerTabs.contentX = Math.max(0, Math.min(providerTabs.contentX - delta, providerTabs.contentWidth - providerTabs.width));
+                                event.accepted = true;
+                            }
+                        }
+
+                        Row {
+                            id: providerTabRow
+                            spacing: Theme.spacingXS
 
                         Repeater {
                             model: [
@@ -2272,7 +2562,7 @@ PluginComponent {
                             StyledButton {
                                 id: tabDelegate
                                 required property var modelData
-                                property bool isActive: !root.openRouterExpanded && root.activeTab === tabDelegate.modelData.id
+                                property bool isActive: !root.standaloneViewActive && root.activeTab === tabDelegate.modelData.id
                                 height: Theme.buttonHeightXS
                                 width: tabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
                                 color: isActive ? Theme.surfaceContainerHigh : "transparent"
@@ -2280,9 +2570,13 @@ PluginComponent {
                                 Accessible.role: Accessible.PageTab
                                 Accessible.name: tabDelegate.modelData.text
                                 Accessible.selected: isActive
+                                onActiveFocusChanged: if (activeFocus) providerTabs.ensureTabVisible(tabDelegate)
+                                onIsActiveChanged: if (isActive) providerTabs.ensureTabVisible(tabDelegate)
                                 onClicked: {
                                     root.openRouterExpanded = false;
                                     root.zaiExpanded = false;
+                                    root.deepSeekExpanded = false;
+                                    root.extraView = "";
                                     root.activeTab = tabDelegate.modelData.id;
                                     root.errorMessage = root.currentError();
                                     if (root.activeTab === "opencode" && root.localStatsEnabled)
@@ -2299,19 +2593,10 @@ PluginComponent {
                                     anchors.centerIn: parent
                                     spacing: Theme.spacingXS
 
-                                    Image {
-                                        width: Theme.iconSizeSmall
-                                        height: Theme.iconSizeSmall
-                                        source: root.providerLogoPath(tabDelegate.modelData.logo)
-                                        sourceSize.width: Theme.iconSizeSmall
-                                        sourceSize.height: Theme.iconSizeSmall
-                                        fillMode: Image.PreserveAspectFit
+                                    ProviderMark {
+                                        iconSource: root.providerLogoPath(tabDelegate.modelData.logo)
+                                        markSize: Theme.iconSizeSmall
                                         anchors.verticalCenter: parent.verticalCenter
-                                        layer.enabled: true
-                                        layer.effect: MultiEffect {
-                                            colorization: 1
-                                            colorizationColor: Theme.surfaceText
-                                        }
                                     }
 
                                     StyledText {
@@ -2326,32 +2611,127 @@ PluginComponent {
                             }
                         }
                         StyledButton {
-                            width: openRouterTabLabel.implicitWidth + Theme.spacingXS * 2
+                            id: openRouterTab
+                            width: openRouterTabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
                             height: Theme.buttonHeightXS
                             color: root.openRouterExpanded ? Theme.surfaceContainerHigh : "transparent"
                             radius: Theme.cornerRadius
                             objectName: "openRouterToggle"
                             Accessible.role: Accessible.PageTab
                             Accessible.selected: root.openRouterExpanded
+                            onActiveFocusChanged: if (activeFocus) providerTabs.ensureTabVisible(openRouterTab)
+                            onColorChanged: if (root.openRouterExpanded) providerTabs.ensureTabVisible(openRouterTab)
                             Accessible.name: "OpenRouter spending"
-                            onClicked: {
-                                root.zaiExpanded = false;
-                                root.openRouterExpanded = !root.openRouterExpanded;
-                                if (root.openRouterExpanded && !root.openRouterUsage && !root.openRouterLoading && !root.openRouterStatus) root.fetchOpenRouter();
-                            }
-                            StyledText { id: openRouterTabLabel; anchors.centerIn: parent; text: "OpenRouter"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText }
+                            onClicked: root.selectLegacyView("openrouter")
+                            ProviderMark { anchors.left: parent.left; anchors.leftMargin: Theme.spacingXS; anchors.verticalCenter: parent.verticalCenter; iconSource: root.providerLogoPath("openrouter"); markSize: Theme.iconSizeSmall }
+                            StyledText { id: openRouterTabLabel; anchors.left: parent.left; anchors.leftMargin: Theme.iconSizeSmall + Theme.spacingXS * 2; anchors.verticalCenter: parent.verticalCenter; text: "OpenRouter"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText }
                         }
                         StyledButton {
+                            id: zaiTab
                             objectName: "zaiToggle"
-                            width: zaiTabLabel.implicitWidth + Theme.spacingXS * 2
+                            width: zaiTabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
                             height: Theme.buttonHeightXS
                             color: root.zaiExpanded ? Theme.surfaceContainerHigh : "transparent"
                             radius: Theme.cornerRadius
                             Accessible.role: Accessible.PageTab
                             Accessible.selected: root.zaiExpanded
+                            onActiveFocusChanged: if (activeFocus) providerTabs.ensureTabVisible(zaiTab)
+                            onColorChanged: if (root.zaiExpanded) providerTabs.ensureTabVisible(zaiTab)
                             Accessible.name: "Z.ai usage"
-                            onClicked: { root.openRouterExpanded = false; root.zaiExpanded = !root.zaiExpanded; }
-                            StyledText { id: zaiTabLabel; anchors.centerIn: parent; text: "Z.ai"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText }
+                            onClicked: root.selectLegacyView("zai")
+                            ProviderMark { anchors.left: parent.left; anchors.leftMargin: Theme.spacingXS; anchors.verticalCenter: parent.verticalCenter; iconSource: root.providerLogoPath("zai"); markSize: Theme.iconSizeSmall }
+                            StyledText { id: zaiTabLabel; anchors.left: parent.left; anchors.leftMargin: Theme.iconSizeSmall + Theme.spacingXS * 2; anchors.verticalCenter: parent.verticalCenter; text: "Z.ai"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText }
+                        }
+                        StyledButton {
+                            id: deepSeekTab
+                            objectName: "deepSeekToggle"
+                            width: deepSeekTabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
+                            height: Theme.buttonHeightXS
+                            color: root.deepSeekExpanded ? Theme.surfaceContainerHigh : "transparent"
+                            radius: Theme.cornerRadius
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selected: root.deepSeekExpanded
+                            onActiveFocusChanged: if (activeFocus) providerTabs.ensureTabVisible(deepSeekTab)
+                            onColorChanged: if (root.deepSeekExpanded) providerTabs.ensureTabVisible(deepSeekTab)
+                            Accessible.name: "DeepSeek usage"
+                            onClicked: root.selectLegacyView("deepseek")
+                            ProviderMark { anchors.left: parent.left; anchors.leftMargin: Theme.spacingXS; anchors.verticalCenter: parent.verticalCenter; iconSource: root.providerLogoPath("deepseek"); markSize: Theme.iconSizeSmall }
+                            StyledText { id: deepSeekTabLabel; anchors.left: parent.left; anchors.leftMargin: Theme.iconSizeSmall + Theme.spacingXS * 2; anchors.verticalCenter: parent.verticalCenter; text: "DeepSeek"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText }
+                        }
+                        Repeater {
+                            model: [
+                                { "id": "copilot", "label": "Copilot", "logo": "copilot" },
+                                { "id": "kimi", "label": "Kimi", "logo": "kimi" },
+                                { "id": "subscriptions", "label": "Subscriptions", "logo": "" },
+                                { "id": "reminders", "label": "Reminders", "logo": "" },
+                                { "id": "history", "label": "History", "logo": "" }
+                            ]
+                            StyledButton {
+                                id: extraViewTabDelegate
+                                required property var modelData
+                                property bool isActive: root.extraView === modelData.id
+                                objectName: modelData.id + "ViewToggle"
+                                width: extraViewLabel.implicitWidth + (modelData.logo ? Theme.iconSizeSmall + Theme.spacingXS : 0) + Theme.spacingXS * 3
+                                height: Theme.buttonHeightXS
+                                color: root.extraView === modelData.id ? Theme.surfaceContainerHigh : "transparent"
+                                radius: Theme.cornerRadius
+                                Accessible.role: Accessible.PageTab
+                                Accessible.name: modelData.label
+                                Accessible.selected: isActive
+                                onActiveFocusChanged: if (activeFocus) providerTabs.ensureTabVisible(extraViewTabDelegate)
+                                onIsActiveChanged: if (isActive) providerTabs.ensureTabVisible(extraViewTabDelegate)
+                                onClicked: root.selectExtraView(modelData.id)
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: Theme.spacingXS
+                                    ProviderMark {
+                                        visible: !!modelData.logo
+                                        width: visible ? Theme.iconSizeSmall : 0
+                                        height: Theme.iconSizeSmall
+                                        iconSource: root.providerLogoPath(modelData.logo)
+                                        markSize: Theme.iconSizeSmall
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    StyledText {
+                                        id: extraViewLabel
+                                        text: modelData.label
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        font.weight: Font.Medium
+                                        color: Theme.surfaceText
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
+                    Item {
+                        id: providerTabScrollIndicator
+                        width: parent.width
+                        height: providerTabs.contentWidth > providerTabs.width ? 8 : 0
+                        visible: height > 0
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width
+                            height: 2
+                            radius: 1
+                            color: Theme.outline
+                            opacity: 0.35
+                        }
+                        Rectangle {
+                            readonly property real maximum: Math.max(0, providerTabs.contentWidth - providerTabs.width)
+                            width: Math.max(20, parent.width * providerTabs.width / Math.max(1, providerTabs.contentWidth))
+                            height: 3
+                            radius: 2
+                            y: (parent.height - height) / 2
+                            x: maximum > 0 ? (parent.width - width) * providerTabs.contentX / maximum : 0
+                            color: Theme.surfaceVariantText
+                            opacity: 0.75
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onPressed: event => providerTabs.setScrollFraction(event.x / Math.max(1, width))
+                            onPositionChanged: event => { if (pressed) providerTabs.setScrollFraction(event.x / Math.max(1, width)); }
                         }
                     }
 
@@ -2361,7 +2741,7 @@ PluginComponent {
                         readonly property string family: root.activeTab === "openai" ? "codex" : "claude"
                         readonly property bool partialFailure: root.providerErrors[family] === "partial"
                         readonly property bool fullFailure: root.providerError(family) !== "" && !partialFailure
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.activeTab !== "opencode" && root.currentProviders().length > 0 && (partialFailure || fullFailure)
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab !== "opencode" && root.currentProviders().length > 0 && (partialFailure || fullFailure)
                         height: Math.max(partialMessage.implicitHeight, partialActions.implicitHeight) + Theme.spacingS * 2
                         radius: Theme.cornerRadius
                         color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.12)
@@ -2416,7 +2796,7 @@ PluginComponent {
                         id: emptyProviderErrors
                         width: parent.width
                         spacing: Theme.spacingXS
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.currentError() !== ""
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.currentError() !== ""
 
                         Repeater {
                             model: ["opencode-go", "opencode-zen", "codex", "claude"]
@@ -2470,7 +2850,7 @@ PluginComponent {
                     Column {
                         width: parent.width
                         spacing: Theme.spacingXXS
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.activeTab === "opencode" && root.localStatsEnabled
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab === "opencode" && root.localStatsEnabled
                             && (!!root.localStats || root.localStatsLoading || root.localStatsError !== "")
                         Component.onCompleted: {
                             if (root.activeTab === "opencode" && root.localStatsEnabled)
@@ -2533,7 +2913,7 @@ PluginComponent {
                         height: errCol.implicitHeight + Theme.spacingM * 2
                         radius: Theme.cornerRadius
                         color: Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.15)
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.currentError() !== "" && root.currentProviders().length === 0
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.currentError() !== "" && root.currentProviders().length === 0
                             && !(root.activeTab === "opencode" && (root.providerError("opencode-go") !== "" || root.providerError("opencode-zen") !== ""))
                             && !(root.activeTab === "openai" && root.providerError("codex") !== "")
                             && !(root.activeTab === "claude" && root.providerError("claude") !== "")
@@ -2564,7 +2944,7 @@ PluginComponent {
 
                     // Loading
                     StyledText {
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.isLoading && root.currentProviders().length === 0
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.isLoading && root.currentProviders().length === 0
                         text: "Fetching usage data..."
                         font.pixelSize: Theme.fontSizeMedium
                         color: Theme.surfaceVariantText
@@ -2575,7 +2955,7 @@ PluginComponent {
                     Column {
                         width: parent.width
                         spacing: Theme.spacingXXS
-                        visible: !contentWrapper.preferencesExpanded && root.openRouterExpanded
+                        visible: !contentWrapper.preferencesExpanded && root.openRouterExpanded && !root.zaiExpanded && !root.deepSeekExpanded
                         DCommonWidgets.DButton { objectName: "openRouterRefresh"; text: root.openRouterLoading ? "Loading…" : "Refresh OpenRouter usage"; enabled: !root.openRouterLoading; onClicked: root.fetchOpenRouter() }
                         StyledText { width: parent.width; visible: root.openRouterStatus !== ""; text: root.openRouterStatus; font.pixelSize: Theme.fontSizeSmall; color: root.openRouterLoading ? Theme.surfaceVariantText : Theme.warning; wrapMode: Text.WordWrap }
                             Repeater {
@@ -2616,8 +2996,99 @@ PluginComponent {
                         height: item ? item.implicitHeight : 0
                         onLoaded: {
                             item.objectName = "zaiPane";
-                            item.availableHeight = Qt.binding(function () { return Math.max(0, contentWrapper.popoutBodyBudget > 0 ? contentWrapper.popoutBodyBudget - providerTabs.height - Theme.spacingM * 2 : 420); });
+                            item.availableHeight = Qt.binding(function () { return contentWrapper.paneAvailableHeight(zaiPaneLoader); });
                             item.active = Qt.binding(function () { return zaiPaneLoader.visible; });
+                        }
+                    }
+                    Loader {
+                        id: deepSeekPaneLoader
+                        objectName: "deepSeekPaneLoader"
+                        width: parent.width
+                        active: root.deepSeekExpanded || status === Loader.Ready
+                        source: Qt.resolvedUrl("DeepSeekPane.qml")
+                        visible: !contentWrapper.preferencesExpanded && root.deepSeekExpanded
+                        height: item ? item.implicitHeight : 0
+                        onLoaded: {
+                            item.objectName = "deepSeekPane";
+                            item.availableHeight = Qt.binding(function () { return contentWrapper.paneAvailableHeight(deepSeekPaneLoader); });
+                            item.active = Qt.binding(function () { return deepSeekPaneLoader.visible; });
+                        }
+                    }
+                    Loader {
+                        id: copilotPaneLoader
+                        objectName: "copilotPaneLoader"
+                        width: parent.width
+                        active: root.extraView === "copilot" || status === Loader.Ready
+                        source: Qt.resolvedUrl("CopilotPane.qml")
+                        visible: !contentWrapper.preferencesExpanded && root.extraView === "copilot"
+                        height: item ? item.implicitHeight : 0
+                        onLoaded: {
+                            item.objectName = "copilotPane";
+                            item.availableHeight = Qt.binding(function () { return contentWrapper.paneAvailableHeight(copilotPaneLoader); });
+                            item.active = Qt.binding(function () { return copilotPaneLoader.visible; });
+                        }
+                    }
+                    Loader {
+                        id: kimiPaneLoader
+                        objectName: "kimiPaneLoader"
+                        width: parent.width
+                        active: root.extraView === "kimi" || status === Loader.Ready
+                        source: Qt.resolvedUrl("KimiPane.qml")
+                        visible: !contentWrapper.preferencesExpanded && root.extraView === "kimi"
+                        height: item ? item.implicitHeight : 0
+                        onLoaded: {
+                            item.objectName = "kimiPane";
+                            item.availableHeight = Qt.binding(function () { return contentWrapper.paneAvailableHeight(kimiPaneLoader); });
+                            item.active = Qt.binding(function () { return kimiPaneLoader.visible; });
+                        }
+                    }
+                    Loader {
+                        id: subscriptionsPaneLoader
+                        objectName: "subscriptionsPaneLoader"
+                        width: parent.width
+                        active: root.extraView === "subscriptions" || status === Loader.Ready
+                        source: Qt.resolvedUrl("SubscriptionsPane.qml")
+                        visible: !contentWrapper.preferencesExpanded && root.extraView === "subscriptions"
+                        height: item ? item.implicitHeight : 0
+                        onLoaded: {
+                            item.objectName = "standaloneSubscriptionsPane";
+                            item.availableHeight = Qt.binding(function () { return contentWrapper.paneAvailableHeight(subscriptionsPaneLoader); });
+                            item.active = Qt.binding(function () { return subscriptionsPaneLoader.visible; });
+                        }
+                    }
+                    Loader {
+                        id: reminderPaneLoader
+                        objectName: "reminderPaneLoader"
+                        width: parent.width
+                        active: root.extraView === "reminders" || status === Loader.Ready
+                        source: Qt.resolvedUrl("ReminderPane.qml")
+                        visible: !contentWrapper.preferencesExpanded && root.extraView === "reminders"
+                        height: item ? item.implicitHeight : 0
+                        onLoaded: {
+                            item.objectName = "reminderPane";
+                            item.availableHeight = Qt.binding(function () { return contentWrapper.paneAvailableHeight(reminderPaneLoader); });
+                            item.remindersEnabled = Qt.binding(function () { return root.pluginData && root.pluginData.remindersEnabled === true; });
+                            item.historyRecordingEnabled = Qt.binding(function () { return root.pluginData && root.pluginData.historyRecordingEnabled === true; });
+                            item.active = Qt.binding(function () { return reminderPaneLoader.visible; });
+                        }
+                        Connections {
+                            target: reminderPaneLoader.item
+                            function onRemindersEnabledChangedByUser(enabled) { root.savePluginSetting("remindersEnabled", enabled); }
+                            function onHistoryRecordingEnabledChangedByUser(enabled) { root.savePluginSetting("historyRecordingEnabled", enabled); }
+                        }
+                    }
+                    Loader {
+                        id: historyPaneLoader
+                        objectName: "historyPaneLoader"
+                        width: parent.width
+                        active: root.extraView === "history" || status === Loader.Ready
+                        source: Qt.resolvedUrl("HistoryPane.qml")
+                        visible: !contentWrapper.preferencesExpanded && root.extraView === "history"
+                        height: item ? item.implicitHeight : 0
+                        onLoaded: {
+                            item.objectName = "historyPane";
+                            item.availableHeight = Qt.binding(function () { return contentWrapper.paneAvailableHeight(historyPaneLoader); });
+                            item.active = Qt.binding(function () { return historyPaneLoader.visible; });
                         }
                     }
                     // Account cards share one bounded scroll area.
@@ -2626,7 +3097,7 @@ PluginComponent {
                         objectName: "subscriptionsPanel"
                         width: parent.width
                         spacing: Theme.spacingXS
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.activeTab === "openai"
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab === "openai"
                         StyledButton {
                             id: subscriptionsToggle
                             objectName: "subscriptionsToggle"
@@ -2715,28 +3186,109 @@ PluginComponent {
                     }
                     Row {
                         width: parent.width
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.activeTab === "openai" && accountCardsFlickable.accounts.length > 0
-                        StyledText { text: "Codex accounts"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceVariantText; anchors.verticalCenter: parent.verticalCenter; width: Math.max(0, parent.width - compactToggle.width - codexSortButton.width - Theme.spacingXS * 2) }
-                        DCommonWidgets.DButton {
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab === "openai" && root.currentProviders().length > 0
+                        StyledText { text: "Codex"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceVariantText; anchors.verticalCenter: parent.verticalCenter; width: Math.max(0, parent.width - compactToggle.width - codexSortButton.width - accountFiltersToggle.width - Theme.spacingXS * 3) }
+                        DankActionButton {
                             id: compactToggle
                             objectName: "codexCompactToggle"
-                            text: root.codexCompact ? "Show cards" : "Compact view"
-                            onClicked: root.codexCompact = !root.codexCompact
+                            iconName: root.codexCompact ? "view_agenda" : "view_compact"
+                            iconSize: Theme.iconSizeSmall
+                            buttonSize: Theme.buttonHeightXS
+                            checkable: true
+                            checked: root.codexCompact
+                            iconColor: checked ? Theme.primary : Theme.surfaceVariantText
+                            backgroundColor: checked ? Theme.surfaceContainerHighest : "transparent"
+                            tooltipText: root.codexCompact ? "Show account cards" : "Use compact account list"
+                            Accessible.name: tooltipText
+                            Accessible.checkable: true
+                            Accessible.checked: checked
+                            onClicked: root.setCodexCompact(!root.codexCompact)
                         }
                         DCommonWidgets.DButton {
                             id: codexSortButton
                             objectName: "codexAccountSort"
                             visible: root.codexCompact
-                            text: root.codexAccountSort === "default" ? "Order: default" : root.codexAccountSort === "headroom" ? "Order: session headroom" : "Order: next reset"
-                            onClicked: root.codexAccountSort = root.codexAccountSort === "default" ? "headroom" : root.codexAccountSort === "headroom" ? "reset" : "default"
+                            text: root.codexAccountSort === "default" ? "Sort" : root.codexAccountSort === "headroom" ? "Headroom" : "Next reset"
+                            height: Theme.buttonHeightXS
+                            Accessible.name: "Sort accounts: " + (root.codexAccountSort === "default" ? "default order" : root.codexAccountSort === "headroom" ? "session headroom" : "next reset")
+                            onClicked: root.setCodexAccountSort(root.codexAccountSort === "default" ? "headroom" : root.codexAccountSort === "headroom" ? "reset" : "default")
+                        }
+                        DankActionButton {
+                            id: accountFiltersToggle
+                            objectName: "accountFiltersToggle"
+                            iconName: "filter_alt"
+                            iconSize: Theme.iconSizeSmall
+                            buttonSize: Theme.buttonHeightXS
+                            checkable: true
+                            checked: contentWrapper.accountFiltersExpanded
+                            iconColor: checked || root.accountAttentionFilter !== "all" || root.accountGroupFilter !== "all" ? Theme.primary : Theme.surfaceVariantText
+                            backgroundColor: checked ? Theme.surfaceContainerHighest : "transparent"
+                            tooltipText: checked ? "Hide account filters" : "Show account filters"
+                            Accessible.name: tooltipText
+                            Accessible.checkable: true
+                            Accessible.checked: checked
+                            onClicked: contentWrapper.accountFiltersExpanded = !contentWrapper.accountFiltersExpanded
+                        }
+                    }
+                    Row {
+                        width: parent.width
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab === "openai" && contentWrapper.accountFiltersExpanded && root.currentProviders().length > 0
+                        spacing: Theme.spacingXS
+                        DCommonWidgets.DButton {
+                            objectName: "accountAttentionFilter"
+                            text: "Attention: " + root.accountAttentionFilter
+                            onClicked: {
+                                var filters = ["all", "fresh", "exhausted", "stale", "unknown"];
+                                root.setAccountAttentionFilter(filters[(filters.indexOf(root.accountAttentionFilter) + 1) % filters.length]);
+                            }
+                        }
+                        DCommonWidgets.DButton {
+                            objectName: "accountGroupFilter"
+                            text: "Group: " + root.accountGroupFilter
+                            onClicked: {
+                                var groups = ["all"].concat(Array.from(new Set(accountCardsFlickable.accounts.map(function (item) { return root.accountGroup(item); }).filter(function (group) { return group !== ""; }))));
+                                root.accountGroupFilter = groups[(groups.indexOf(root.accountGroupFilter) + 1) % groups.length];
+                            }
+                        }
+                    }
+                    StyledRect {
+                        objectName: "codexNoMatchingAccounts"
+                        width: parent.width
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab === "openai" && root.currentProviders().length > 0 && accountCardsFlickable.accounts.length === 0
+                        height: visible ? noMatchingAccountsColumn.implicitHeight + Theme.spacingM * 2 : 0
+                        radius: Theme.cornerRadius
+                        color: Theme.surfaceContainerHigh
+                        Column {
+                            id: noMatchingAccountsColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: Theme.spacingM
+                            spacing: Theme.spacingXS
+                            StyledText {
+                                width: parent.width
+                                text: "No accounts match these filters."
+                                font.pixelSize: Theme.fontSizeSmall
+                                color: Theme.surfaceText
+                                wrapMode: Text.WordWrap
+                            }
+                            DCommonWidgets.DButton {
+                                objectName: "codexClearFilters"
+                                text: "Clear filters"
+                                height: Theme.buttonHeightXS
+                                onClicked: {
+                                    root.setAccountAttentionFilter("all");
+                                    root.accountGroupFilter = "all";
+                                }
+                            }
                         }
                     }
                     DCommonWidgets.DFlickable {
                         id: compactAccountsFlickable
                         objectName: "codexCompactAccounts"
                         width: parent.width
-                        readonly property var accounts: root.currentProviders()
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.activeTab === "openai" && root.codexCompact && accounts.length > 0 && !root.subscriptionsExpanded
+                        readonly property var accounts: root.currentProviders().filter(function (item) { return root.accountMatchesFilters(item); })
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab === "openai" && root.codexCompact && accounts.length > 0 && !root.subscriptionsExpanded
                         height: visible ? Math.min(compactAccountsColumn.implicitHeight, 180, Math.max(0, contentWrapper.popoutBodyBudget > 0 ? contentWrapper.popoutBodyBudget - 120 : 180)) : 0
                         contentWidth: width
                         contentHeight: compactAccountsColumn.implicitHeight
@@ -2755,14 +3307,14 @@ PluginComponent {
                                     height: Theme.buttonHeightXS + Theme.spacingS
                                     spacing: Theme.spacingXS
                                     StyledText { width: parent.width - accountDetails.width - parent.spacing; text: root.sourceName(modelData) + " · " + root.compactAccountSummary(modelData) + (root.sourceUpdatedLabel(root.sourceIdOf(modelData)) ? " · " + (root.sourceIsStale(root.sourceIdOf(modelData)) ? "stale " : "") + root.sourceUpdatedLabel(root.sourceIdOf(modelData)) : ""); font.pixelSize: Theme.fontSizeSmall; color: Theme.surfaceText; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
-                                    DCommonWidgets.DButton { id: accountDetails; objectName: "codexAccountDetails"; text: "Details"; onClicked: root.codexCompact = false }
+                                     DCommonWidgets.DButton { id: accountDetails; objectName: "codexAccountDetails"; text: "Details"; onClicked: contentWrapper.focusAccount(root.sourceIdOf(modelData)) }
                                 }
                             }
                         }
                     }
                     DCommonWidgets.DFlickable {
                         id: accountCardsFlickable
-                        readonly property var accounts: root.currentProviders()
+                        readonly property var accounts: root.currentProviders().filter(function (item) { return root.accountMatchesFilters(item); })
                         readonly property real cardLimit: {
                             var cards = accountCardsColumn.children.filter(function (child) {
                                 return child.isAccountCard === true && child.height > 0;
@@ -2785,7 +3337,7 @@ PluginComponent {
                             return Math.max(0, contentWrapper.popoutBodyBudget - reserved);
                         }
                         width: parent.width
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && accounts.length > 0 && !(root.activeTab === "openai" && (root.subscriptionsExpanded || root.codexCompact))
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && accounts.length > 0 && !(root.activeTab === "openai" && (root.subscriptionsExpanded || root.codexCompact))
                         height: Math.min(accountCardsColumn.implicitHeight, cardLimit, availableHeight)
                         contentWidth: width
                         contentHeight: accountCardsColumn.implicitHeight
@@ -2804,11 +3356,34 @@ PluginComponent {
                                 StyledRect {
                                     id: providerCardDelegate
                                     readonly property bool isAccountCard: true
+                                    readonly property string sourceId: root.sourceIdOf(modelData)
+                                    focus: root.pendingAccountFocus === sourceId
                                     required property var modelData
                                     required property int index
                                     readonly property bool collapsed: contentWrapper.accountCollapsed(modelData)
+                                    property bool aliasEditing: false
+                                    property bool groupEditing: false
+                                    property string aliasStatus: ""
+                                    property string groupStatus: ""
 
-                             visible: !contentWrapper.preferencesExpanded && !root.zaiExpanded
+                                    function saveAlias() {
+                                        var ok = root.saveAccountAlias(modelData.sourceId, accountAliasField.text);
+                                        aliasStatus = ok ? "" : "Use a short name without email, markup, or token-like text.";
+                                        if (ok) aliasEditing = false;
+                                    }
+
+                                    function saveGroup() {
+                                        var ok = root.setAccountGroup(modelData, accountGroupField.text);
+                                        groupStatus = ok ? "" : "Use a group name under 33 characters without markup.";
+                                        if (ok) groupEditing = false;
+                                    }
+
+                                    function cancelGroup() {
+                                        groupStatus = "";
+                                        groupEditing = false;
+                                    }
+
+                                    visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive
                             width: mainCol.width
                             height: providerCol.implicitHeight + Theme.spacingM * 2
                             radius: Theme.cornerRadius
@@ -2839,19 +3414,10 @@ PluginComponent {
                                             onClicked: contentWrapper.toggleAccount(providerCardDelegate.modelData)
                                         }
 
-                                    Image {
-                                        width: Theme.iconSizeMedium
-                                        height: Theme.iconSizeMedium
-                                        source: root.providerLogoPath(providerCardDelegate.modelData.provider)
-                                        sourceSize.width: Theme.iconSizeMedium
-                                        sourceSize.height: Theme.iconSizeMedium
-                                        fillMode: Image.PreserveAspectFit
+                                    ProviderMark {
+                                        markSize: Theme.iconSizeMedium
+                                        iconSource: root.providerLogoPath(providerCardDelegate.modelData.provider)
                                         anchors.verticalCenter: parent.verticalCenter
-                                        layer.enabled: true
-                                        layer.effect: MultiEffect {
-                                            colorization: 1
-                                            colorizationColor: Theme.surfaceText
-                                        }
                                     }
 
                                     Item {
@@ -2958,14 +3524,82 @@ PluginComponent {
                                     }
                                 }
 
-                                Row {
-                                    spacing: Theme.spacingXS
+                                StyledText {
+                                    readonly property real pace: root.accountPace(providerCardDelegate.modelData)
+                                    visible: !providerCardDelegate.collapsed && isFinite(pace)
+                                    text: "Usage pace " + pace.toFixed(1) + "× elapsed"
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    color: pace > 1 ? Theme.warning : Theme.surfaceVariantText
+                                }
+
+                                    Row {
+                                        spacing: Theme.spacingXS
                                     visible: !providerCardDelegate.collapsed && (root.sourceUpdatedLabel(root.sourceIdOf(providerCardDelegate.modelData)) !== "" || root.sourceIsStale(root.sourceIdOf(providerCardDelegate.modelData)))
 
                                     StyledText {
                                         text: root.sourceIsStale(root.sourceIdOf(providerCardDelegate.modelData)) ? "Stale · " + root.sourceUpdatedLabel(root.sourceIdOf(providerCardDelegate.modelData)) : "Updated " + root.sourceUpdatedLabel(root.sourceIdOf(providerCardDelegate.modelData))
                                         font.pixelSize: Theme.fontSizeSmall
                                         color: root.sourceIsStale(root.sourceIdOf(providerCardDelegate.modelData)) ? Theme.warning : Theme.surfaceVariantText
+                                    }
+
+                                    Row {
+                                        width: parent.width
+                                        spacing: Theme.spacingXS
+                                        visible: !providerCardDelegate.collapsed && providerCardDelegate.groupEditing
+                                        DCommonWidgets.DTextField {
+                                            id: accountGroupField
+                                            objectName: "accountGroupName"
+                                            width: parent.width - groupSaveButton.width - parent.spacing
+                                            controlHeight: Theme.buttonHeightXS
+                                            text: root.accountGroup(providerCardDelegate.modelData)
+                                            placeholderText: "Group name"
+                                            Accessible.name: "Group for this account"
+                                            onAccepted: providerCardDelegate.saveGroup()
+                                        }
+                                        DankActionButton {
+                                            id: groupSaveButton
+                                            objectName: "accountGroupSave"
+                                            iconName: "check"
+                                            iconSize: Theme.iconSizeSmall
+                                            buttonSize: Theme.buttonHeightXS
+                                            iconColor: Theme.surfaceText
+                                            backgroundColor: "transparent"
+                                            tooltipText: "Save account group"
+                                            Accessible.name: tooltipText
+                                            onClicked: providerCardDelegate.saveGroup()
+                                        }
+                                        DankActionButton {
+                                            iconName: "close"
+                                            iconSize: Theme.iconSizeSmall
+                                            buttonSize: Theme.buttonHeightXS
+                                            iconColor: Theme.surfaceVariantText
+                                            backgroundColor: "transparent"
+                                            tooltipText: "Cancel account group"
+                                            Accessible.name: tooltipText
+                                            onClicked: providerCardDelegate.cancelGroup()
+                                        }
+                                    }
+                                    StyledText { width: parent.width; visible: providerCardDelegate.groupEditing && providerCardDelegate.groupStatus !== ""; text: providerCardDelegate.groupStatus; font.pixelSize: Theme.fontSizeSmall; color: Theme.warning; wrapMode: Text.WordWrap }
+
+                                    DankActionButton {
+                                        objectName: "accountGroupEdit"
+                                        visible: !providerCardDelegate.collapsed && !providerCardDelegate.groupEditing
+                                        iconName: "folder_open"
+                                        iconSize: Theme.iconSizeSmall
+                                        buttonSize: Theme.buttonHeightXS
+                                        iconColor: Theme.surfaceVariantText
+                                        backgroundColor: "transparent"
+                                        tooltipText: root.accountGroup(providerCardDelegate.modelData) ? "Edit account group" : "Add account to a group"
+                                        Accessible.name: tooltipText
+                                        onClicked: providerCardDelegate.groupEditing = true
+                                    }
+
+                                    DCommonWidgets.DButton {
+                                        objectName: "accountAlertMute"
+                                        visible: !providerCardDelegate.collapsed && root.validSourceId(root.sourceIdOf(providerCardDelegate.modelData))
+                                        text: root.sourceAlertsMuted(root.sourceIdOf(providerCardDelegate.modelData)) ? "Unmute quota alerts" : "Mute quota alerts"
+                                        Accessible.name: text + " for " + root.sourceName(providerCardDelegate.modelData)
+                                        onClicked: root.setSourceAlertsMuted(root.sourceIdOf(providerCardDelegate.modelData), !root.sourceAlertsMuted(root.sourceIdOf(providerCardDelegate.modelData)))
                                     }
                                 }
 
@@ -2984,35 +3618,69 @@ PluginComponent {
                                     Row {
                                         width: parent.width
                                         spacing: Theme.spacingXS
-                                        visible: root.aliasEligible(providerCardDelegate.modelData) && !providerCardDelegate.collapsed
+                                        visible: root.aliasEligible(providerCardDelegate.modelData) && !providerCardDelegate.collapsed && providerCardDelegate.aliasEditing
                                         DCommonWidgets.DTextField {
                                             id: accountAliasField
                                             objectName: "codexAccountAliasField"
-                                            width: parent.width - aliasSaveButton.width - parent.spacing
+                                            width: Math.min(150, parent.width - aliasSaveButton.width - aliasCancelButton.width - parent.spacing * 2)
                                             controlHeight: Theme.buttonHeightXS
                                             text: root.accountAlias(providerCardDelegate.modelData.sourceId)
-                                            labelText: "Local account name"
-                                            placeholderText: "Add a name"
+                                            placeholderText: "Account name"
                                             Accessible.name: "Local name for this Codex account"
+                                            onAccepted: providerCardDelegate.saveAlias()
                                         }
-                                        DCommonWidgets.DButton {
+                                        DankActionButton {
                                             id: aliasSaveButton
                                             objectName: "codexAccountAliasSave"
-                                            text: "Save"
+                                            iconName: "check"
+                                            iconSize: Theme.iconSizeSmall
+                                            buttonSize: Theme.buttonHeightXS
+                                            iconColor: Theme.surfaceText
+                                            backgroundColor: "transparent"
+                                            tooltipText: "Save account name"
+                                            Accessible.name: tooltipText
+                                            onClicked: providerCardDelegate.saveAlias()
+                                        }
+                                        DankActionButton {
+                                            id: aliasCancelButton
+                                            objectName: "codexAccountAliasCancel"
+                                            iconName: "close"
+                                            iconSize: Theme.iconSizeSmall
+                                            buttonSize: Theme.buttonHeightXS
+                                            iconColor: Theme.surfaceVariantText
+                                            backgroundColor: "transparent"
+                                            tooltipText: "Cancel account name"
+                                            Accessible.name: tooltipText
                                             onClicked: {
-                                                var ok = root.saveAccountAlias(providerCardDelegate.modelData.sourceId, accountAliasField.text);
-                                                root.accountAliasStatus = ok ? "" : "Use a short name without email, markup, or token-like text.";
+                                                providerCardDelegate.aliasStatus = "";
+                                                providerCardDelegate.aliasEditing = false;
                                             }
                                         }
                                     }
                                     StyledText {
                                         objectName: "codexAccountAliasStatus"
                                         width: parent.width
-                                        visible: root.accountAliasStatus !== ""
-                                        text: root.accountAliasStatus
+                                        visible: providerCardDelegate.aliasEditing && providerCardDelegate.aliasStatus !== ""
+                                        text: providerCardDelegate.aliasStatus
                                         font.pixelSize: Theme.fontSizeSmall
                                         color: Theme.warning
                                         wrapMode: Text.WordWrap
+                                    }
+                                    DankActionButton {
+                                        id: aliasEditButton
+                                        objectName: "codexAccountAliasEdit"
+                                        visible: !providerCardDelegate.collapsed && root.aliasEligible(providerCardDelegate.modelData) && !providerCardDelegate.aliasEditing
+                                        iconName: root.accountAlias(providerCardDelegate.modelData.sourceId) === "" ? "person_add" : "edit"
+                                        iconSize: Theme.iconSizeSmall
+                                        buttonSize: Theme.buttonHeightXS
+                                        iconColor: Theme.surfaceVariantText
+                                        backgroundColor: "transparent"
+                                        tooltipText: root.accountAlias(providerCardDelegate.modelData.sourceId) === "" ? "Add a local account name" : "Edit local account name"
+                                        Accessible.name: tooltipText
+                                        onClicked: {
+                                            providerCardDelegate.aliasStatus = "";
+                                            providerCardDelegate.aliasEditing = true;
+                                        }
                                     }
                                     visible: !providerCardDelegate.collapsed && providerCardDelegate.modelData.provider === "codex"
 
@@ -3269,7 +3937,7 @@ PluginComponent {
 
                     // No providers
                     StyledText {
-                        visible: !contentWrapper.preferencesExpanded && !root.zaiExpanded && root.currentProviders().length === 0 && root.currentError() === "" && !root.isLoading
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.currentProviders().length === 0 && root.currentError() === "" && !root.isLoading
                         text: root.activeTab === "openai" ? "No Codex usage found. Run 'opentracker fetch codex' to configure." : root.activeTab === "claude" ? "No Claude usage found. Run 'opentracker fetch claude' to configure." : "No Opencode providers found. Run 'opentracker login opencode-go' to configure."
                         font.pixelSize: Theme.fontSizeMedium
                         color: Theme.surfaceVariantText

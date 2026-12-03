@@ -6,8 +6,8 @@ import test from "node:test";
 const source = readFileSync(new URL("../OpenTrackerBarWidget.qml", import.meta.url), "utf8");
 
 test("account cards collapse by stable source ID and use one bounded viewport", () => {
-    assert.match(source, /function accountCollapsed\(item\)[\s\S]*?collapsedAccounts\[root\.sourceIdOf\(item\)\]/);
-    assert.match(source, /function toggleAccount\(item\)[\s\S]*?var key = root\.sourceIdOf\(item\);[\s\S]*?collapsedAccounts = next;/);
+    assert.match(source, /function accountCollapsed\(item\)[\s\S]*?saved\[root\.sourceIdOf\(item\)\]/);
+    assert.match(source, /function toggleAccount\(item\)[\s\S]*?var key = root\.sourceIdOf\(item\);[\s\S]*?savePluginSetting\("collapsedAccounts", next\)/);
     assert.match(source, /readonly property real cardLimit:[\s\S]*?accountCardsColumn\.children\.filter/);
     assert.match(source, /return child\.isAccountCard === true && child\.height > 0/);
     assert.match(source, /var count = Math\.min\(3, cards\.length\)/);
@@ -28,9 +28,100 @@ test("Codex compact view summarizes reported windows and restores cards for deta
     assert.match(source, /objectName: "codexCompactAccounts"/);
     assert.match(source, /objectName: "codexAccountDetails"/);
     assert.match(source, /function compactAccountSummary\(item\)[\s\S]*?root\.providerUsageWindows\("codex"/);
-    assert.match(source, /root\.codexCompact \? "Show cards" : "Compact view"/);
-    assert.match(source, /onClicked: root\.codexCompact = false/);
+    assert.match(source, /tooltipText: root\.codexCompact \? "Show account cards" : "Use compact account list"/);
+    assert.match(source, /Accessible\.checkable: true/);
+    assert.match(source, /onClicked: contentWrapper\.focusAccount\(root\.sourceIdOf\(modelData\)\)/);
     assert.match(source, /root\.subscriptionsExpanded \|\| root\.codexCompact/);
+    assert.match(source, /pluginData\.codexCompact === true/);
+    assert.match(source, /pluginData\.codexAccountSort/);
+});
+
+test("pace compares fresh observed usage with elapsed time and never projects", () => {
+    const root = makeRoot();
+    root.clockNow = Date.UTC(2026, 0, 1, 1);
+    root.refreshIntervalMs = 120000;
+    const item = { provider: "codex", sourceId: "codex", usage: { primary: { usedPercent: 50, windowSeconds: 7200, resetsAt: "2026-01-01T02:00:00Z" } } };
+    root.providerTimes.codex = root.clockNow - 30000;
+    assert.equal(root.accountPace(item), 1);
+    root.providerStale.codex = true;
+    assert.equal(root.accountPace(item), null);
+    root.providerStale.codex = false;
+    item.usage.primary.windowSeconds = 0;
+    assert.equal(root.accountPace(item), null);
+    assert.match(source, /Usage pace " \+ pace\.toFixed\(1\) \+ "× elapsed/);
+    assert.doesNotMatch(source, /will reach|projected usage|projected at/i);
+});
+
+test("compact mode, sorting, and card collapse use persisted plugin settings", () => {
+    const root = makeRoot();
+    const calls = [];
+    root.pluginService = { savePluginData: (...args) => { calls.push(args); return true; } };
+    assert.equal(root.setCodexCompact(true), true);
+    assert.equal(root.setCodexAccountSort("headroom"), true);
+    assert.equal(root.setCodexAccountSort("invalid"), false);
+    assert.deepEqual(calls, [["openTrackerBar", "codexCompact", true], ["openTrackerBar", "codexAccountSort", "headroom"]]);
+});
+
+test("account groups and attention filters are local, validated, and match account status", () => {
+    const root = makeRoot();
+    root.pluginData = {};
+    root.providers = [];
+    const a = { provider: "codex", sourceId: "cliproxyapi:codex:a", usage: { primary: { usedPercent: 100 } } };
+    const b = { provider: "codex", sourceId: "cliproxyapi:codex:b", usage: { primary: { usedPercent: 20 } } };
+    const c = { provider: "codex", sourceId: "codex-unknown", usage: {} };
+    root.providers = [a, b, c];
+    root.providerTimes = { "cliproxyapi:codex:a": root.clockNow, "cliproxyapi:codex:b": root.clockNow, "codex-unknown": 0 };
+    root.providerStale = { "cliproxyapi:codex:b": true };
+    root.accountAttentionFilter = "all";
+    root.accountGroupFilter = "all";
+    const calls = [];
+    root.pluginService = { savePluginData: (_id, key, value) => { calls.push([key, value]); root.pluginData[key] = value; return true; } };
+    assert.equal(root.accountAttention(a), "exhausted");
+    assert.equal(root.accountAttention(b), "stale");
+    assert.equal(root.accountAttention(c), "unknown");
+    assert.equal(root.setAccountGroup(b, "Work"), true);
+    assert.equal(root.setAccountGroup(b, "<bad>"), false);
+    root.accountGroupFilter = "work";
+    assert.equal(root.accountMatchesFilters(b), true);
+    assert.equal(root.accountMatchesFilters(a), false);
+    root.accountGroupFilter = "all";
+    root.accountAttentionFilter = "fresh";
+    assert.equal(root.accountMatchesFilters(a), false);
+    assert.equal(root.setAccountAttentionFilter("stale"), true);
+    assert.equal(root.setAccountAttentionFilter("invalid"), false);
+    assert.match(source, /property bool accountFiltersExpanded: false/);
+    assert.match(source, /objectName: "accountFiltersToggle"[\s\S]*?checked: contentWrapper\.accountFiltersExpanded/);
+    assert.match(source, /visible: !contentWrapper\.preferencesExpanded && !root\.standaloneViewActive && root\.activeTab === "openai" && contentWrapper\.accountFiltersExpanded && root\.currentProviders\(\)\.length > 0/);
+    assert.match(source, /objectName: "accountAttentionFilter"/);
+    assert.match(source, /accountCardsFlickable\.contentY = Math\.max\(0, card\.y - Theme\.spacingS\)/);
+    assert.match(source, /contentWrapper\.focusAccount\(root\.sourceIdOf\(modelData\)\)/);
+    assert.deepEqual(calls.map(call => call[0]), ["accountGroups", "accountAttentionFilter"]);
+});
+
+test("proxy alert mutes persist per source, baseline on unmute, and block queued delivery", () => {
+    const root = makeRoot();
+    const id = "cliproxyapi:codex:acct-a";
+    const item = { provider: "codex", sourceId: id, usage: { primary: { usedPercent: 96 } } };
+    root.providers = [item];
+    root.openaiProviders = [item];
+    root.pluginData = {};
+    let savedState;
+    root.pluginService = {
+        savePluginData: (_id, key, value) => { root.pluginData[key] = value; return true; },
+        loadPluginState: () => savedState,
+        savePluginState: (_id, _key, value) => { savedState = structuredClone(value); }
+    };
+    root.notificationsEnabled = true;
+    root.alertQueue = [{ provider: id, token: "queued" }];
+    assert.equal(root.setSourceAlertsMuted(id, true), true);
+    assert.equal(root.sourceAlertsMuted(id), true);
+    assert.equal(root.alertQueue.length, 0);
+    assert.equal(root.setSourceAlertsMuted(id, false), true);
+    assert.equal(root.sourceAlertsMuted(id), false);
+    assert.equal(savedState.sources[id].windows[id + ":primary"].sent95, true);
+    assert.equal(root.setSourceAlertsMuted("codex", true), false);
+    assert.match(source, /!root\.sourceAlertsMuted\(candidate\.provider\)/);
+    assert.match(source, /!root\.sourceAlertsMuted\(record\.provider\)/);
 });
 
 test("aliases save only for real proxy auth indexes and reject unsafe or duplicate labels", () => {
@@ -59,17 +150,70 @@ test("aliases save only for real proxy auth indexes and reject unsafe or duplica
 
 test("OpenRouter fetch is on demand and validates reported USD amounts and limit semantics", () => {
     assert.match(source, /objectName: "openRouterToggle"/);
-    assert.match(source, /command: \["opentracker", "fetch", "openrouter"\]/);
+    assert.match(source, /command: \["opentracker", "fetch", "openrouter", "--force", "--format", "normalized", "--include-source"\]/);
     assert.match(source, /root\.openRouterExpanded && !root\.openRouterUsage && !root\.openRouterLoading/);
     assert.match(source, /usage\.hasLimit === false/);
     assert.match(source, /No spending cap/);
-    assert.match(source, /!root\.openRouterExpanded && root\.activeTab === tabDelegate\.modelData\.id/);
+    assert.match(source, /!root\.standaloneViewActive && root\.activeTab === tabDelegate\.modelData\.id/);
     assert.match(source, /root\.openRouterExpanded = false;[\s\S]*?root\.activeTab = tabDelegate\.modelData\.id/);
-    assert.match(source, /!root\.openRouterExpanded && !root\.zaiExpanded && root\.currentError\(\)/);
-    assert.match(source, /!root\.openRouterExpanded && !root\.zaiExpanded && root\.activeTab === "openai"/);
-    assert.match(source, /visible: !contentWrapper\.preferencesExpanded && !root\.zaiExpanded/);
+    assert.match(source, /!root\.standaloneViewActive && root\.currentError\(\)/);
+    assert.match(source, /!root\.standaloneViewActive && root\.activeTab === "openai"/);
+    assert.match(source, /visible: !contentWrapper\.preferencesExpanded && root\.openRouterExpanded && !root\.zaiExpanded && !root\.deepSeekExpanded/);
     assert.match(source, /id: zaiPaneLoader[\s\S]*?source: Qt\.resolvedUrl\("ZaiPane\.qml"\)[\s\S]*?item\.objectName = "zaiPane"/);
     assert.match(source, /item\.active = Qt\.binding\(function \(\) \{ return zaiPaneLoader\.visible; \}\)/);
+});
+
+test("provider logo resolver assigns the OpenRouter brand asset", () => {
+    assert.match(functionSource("providerLogoPath"), /provider === "openrouter"\) return "icons\/openrouter\.svg"/);
+    assert.match(readFileSync(new URL("../icons/openrouter.svg", import.meta.url), "utf8"), /<svg[\s\S]*<path/);
+});
+
+test("provider logo resolver assigns Z.ai and both standalone tabs show their brand marks", () => {
+    assert.match(functionSource("providerLogoPath"), /provider === "zai"\) return "icons\/zai\.svg"/);
+    assert.match(readFileSync(new URL("../icons/zai.svg", import.meta.url), "utf8"), /<svg[\s\S]*<path/);
+    assert.match(source, /iconSource: root\.providerLogoPath\("zai"\)/);
+    assert.match(source, /iconSource: root\.providerLogoPath\("openrouter"\)/);
+});
+
+test("provider tab assets use the same theme tint and horizontal overflow controls", () => {
+    const tabs = source.slice(source.indexOf("id: providerTabs"), source.indexOf("id: partialAccountsBanner"));
+    assert.match(tabs, /WheelHandler \{[\s\S]*?providerTabs\.contentX/);
+    assert.match(tabs, /providerTabs\.ensureTabVisible\(tabDelegate\)/);
+    assert.match(tabs, /providerTabs\.ensureTabVisible\(extraViewTabDelegate\)/);
+    assert.match(source, /component ProviderMark: Item[\s\S]*?maskEnabled: true[\s\S]*?maskSource: markMask/);
+    assert.match(source, /maskThresholdMin: 0\s+maskSpreadAtMin: 0/);
+    assert.doesNotMatch(source, /maskThresholdMin:\s*0\.01|maskSpreadAtMin:\s*1/);
+    assert.match(tabs, /ProviderMark \{[\s\S]*?iconSource: root\.providerLogoPath\("deepseek"\)/);
+    assert.match(source, /function setScrollFraction\(fraction\)[\s\S]*?Math\.max\(0, Math\.min\(1, fraction\)\)/);
+    assert.match(source, /onContentXChanged:[\s\S]*?contentX > maximum/);
+    assert.match(source, /objectName: "codexNoMatchingAccounts"[\s\S]*?objectName: "codexClearFilters"/);
+    assert.match(source, /root\.currentProviders\(\)\.length > 0 && accountCardsFlickable\.accounts\.length === 0/);
+    assert.match(source, /id: providerTabScrollIndicator[\s\S]*?providerTabs\.contentWidth > providerTabs\.width/);
+});
+
+test("standalone provider panes are dynamic, cached while hidden, and selectors scroll on one line", () => {
+    assert.match(source, /Flickable \{\s*id: providerTabs[\s\S]*?flickableDirection: Flickable\.HorizontalFlick/);
+    assert.match(source, /contentWidth: providerTabRow\.implicitWidth/);
+    assert.match(source, /Row \{\s*id: providerTabRow/);
+    assert.match(source, /WheelHandler \{[\s\S]*?providerTabs\.contentX/);
+    assert.match(source, /id: providerTabScrollIndicator/);
+    assert.match(source, /objectName: "deepSeekToggle"/);
+    assert.match(source, /id: deepSeekPaneLoader[\s\S]*?source: Qt\.resolvedUrl\("DeepSeekPane\.qml"\)/);
+    assert.match(source, /active: root\.deepSeekExpanded \|\| status === Loader\.Ready/);
+    assert.match(source, /item\.objectName = "deepSeekPane"/);
+    assert.match(source, /item\.availableHeight = Qt\.binding\(function \(\) \{ return contentWrapper\.paneAvailableHeight\(deepSeekPaneLoader\); \}\)/);
+    assert.match(source, /item\.active = Qt\.binding\(function \(\) \{ return deepSeekPaneLoader\.visible; \}\)/);
+    assert.match(source, /visible: !contentWrapper\.preferencesExpanded && root\.deepSeekExpanded/);
+    assert.match(source, /visible: !contentWrapper\.preferencesExpanded && root\.zaiExpanded/);
+});
+
+test("Codex compact controls stay short and local account names open only on request", () => {
+    assert.match(source, /iconName: root\.codexCompact \? "view_agenda" : "view_compact"/);
+    assert.match(source, /visible: root\.aliasEligible\(providerCardDelegate\.modelData\) && !providerCardDelegate\.collapsed && providerCardDelegate\.aliasEditing/);
+    assert.match(source, /objectName: "codexAccountAliasEdit"[\s\S]*?!providerCardDelegate\.aliasEditing/);
+    assert.match(source, /onAccepted: providerCardDelegate\.saveAlias\(\)/);
+    assert.match(source, /objectName: "codexAccountAliasCancel"/);
+    assert.match(source, /visible: providerCardDelegate\.aliasEditing && providerCardDelegate\.aliasStatus !== ""/);
 });
 
 test("Codex aggregate replaces only displayed Codex pins and counts fresh complete windows", () => {
@@ -140,11 +284,11 @@ function makeRoot() {
     root.procClaude = { command: [], running: false, processId: null };
     root.procLocalStats = { command: [], running: false, processId: null, signal() {} };
     root.testWatchdog = timer;
-    const globals = { root, Date, JSON, Number, Math, isFinite, console: { warn() {} }, Theme: { error: "error", warning: "warning", success: "success" }, Qt: { formatDateTime: () => "12:00:00" }, watchdogGo: timer, watchdogZen: timer, watchdogCodex: timer, watchdogClaude: timer, alertWatchdog: timer, localStatsWatchdog: timer, procAlert: process, procOpencode: root.procOpencode, procOpencodeZen: root.procOpencodeZen, procOpenai: root.procOpenai, procClaude: root.procClaude, procLocalStats: root.procLocalStats };
+    const globals = { root, Date, JSON, Number, Math, isFinite, console: { warn() {} }, Theme: { error: "error", warning: "warning", success: "success" }, Qt: { formatDateTime: () => "12:00:00" }, watchdogGo: timer, watchdogZen: timer, watchdogCodex: timer, watchdogClaude: timer, alertWatchdog: timer, openRouterWatchdog: timer, localStatsWatchdog: timer, procAlert: process, procOpenRouter: root.procOpenRouter, procOpencode: root.procOpencode, procOpencodeZen: root.procOpencodeZen, procOpenai: root.procOpenai, procClaude: root.procClaude, procLocalStats: root.procLocalStats };
     for (const key of ["providerErrors", "providerTimes", "clockNow", "refreshIntervalMs", "fetchActive", "fetchTimeouts", "fetchAwaitingExit", "fetchStarted", "fetchStderr", "pendingFetches", "isLoading", "activeTab", "localStatsEnabled", "localStats", "localStatsLoading", "localStatsError", "localStatsBuffer", "localStatsStderr", "localStatsStarted", "localStatsAwaitingExit", "localStatsUpdatedAt", "interactionActive", "barSourceWindows", "claudeProviders", "claudeError"])
         Object.defineProperty(globals, key, { get: () => root[key], set: value => { root[key] = value; } });
     const context = vm.createContext(globals);
-    const names = ["isResetArray", "resetCreditsOf", "resetExpiryInfo", "normalizeOpenRouter", "openRouterAmount", "openRouterPeriod", "openRouterExit", "fetchOpenRouter", "parseProviderOutput", "inspectFamilyOutput", "normalizeFamilyOutput", "commitFamilyOutput", "markFamilyStale", "sourceIdOf", "sourceKind", "sourceName", "accountAlias", "aliasEligible", "sanitizeAccountAlias", "saveAccountAlias", "sortCompactAccounts", "displayBarProviders", "codexAggregateSummary", "codexAggregateText", "setCodexAggregateEnabled", "maskAccountEmail", "emailParts", "maskEmailParts", "safeUsage", "sourceFetching", "sourceUpdatedLabel", "sourceIsStale", "sourceError", "sourceHint", "sourceRecoveryCommand", "availableSourceWindows", "selectedSourceWindowKey", "setSourceWindow", "sourceUsageWindow", "sourceWindowLabel", "validSourceId", "mergeProviders", "setProviderError", "finishFetch", "providerError", "providerHint", "providerRecoveryCommand", "classifyProviderFailure", "appendFetchStderr", "markFetchStarted", "providerUpdatedAt", "providerIsStale", "providerUpdatedLabel", "providerBalanceText", "barProviderText", "primaryUsage", "secondaryUsage", "tertiaryUsage", "claudeUsageWindow", "providerUsageWindows", "validNumber", "validUsageWindow", "hasZenBalance", "getUsageColor", "formatProviderName", "providerLogoPath", "providerTab", "currentProviders", "currentError", "normalizeBarSources", "legacyBarSources", "isBarSourceSelected", "toggleBarSource", "normalizeBarSourceWindows", "selectedWindowKey", "availableBarWindows", "barUsageWindow", "barWindowLabel", "setBarSourceWindow", "setLocalStatsEnabled", "selectBarProviders", "primaryLabel", "barTooltipText", "formatTimeUntil", "startFetch", "refreshProvider", "timeoutFetch", "savePluginSetting", "setUsageDisplayMode", "setNotificationsEnabled", "setEmailMaskMode", "setEmailMaskFill", "setEmailMaskCount", "setShowBarLabels", "setZenBalanceThreshold", "displayPercent", "alertWindows", "alertState", "alertPrefs", "removeAlertReservation", "removeAlertReservationForProvider", "saveAlertState", "baselineAlertSource", "evaluateProviderAlerts", "startNextAlert", "finishAlert", "localDayBounds", "parseLocalStats", "ensureLocalStats", "invalidateLocalStatsForDay", "refreshLocalStats", "finishLocalStats", "localStatsMissingBinary", "localStatsNeedsUpgrade", "timeoutLocalStats"];
+    const names = ["isResetArray", "resetCreditsOf", "resetExpiryInfo", "normalizeOpenRouter", "normalizeOpenRouterReport", "validOpenRouterSourceId", "matchingOpenRouterFailureSource", "openRouterReportFailure", "openRouterAmount", "openRouterPeriod", "openRouterExit", "fetchOpenRouter", "parseProviderOutput", "inspectFamilyOutput", "normalizeFamilyOutput", "commitFamilyOutput", "markFamilyStale", "sourceIdOf", "sourceKind", "sourceName", "accountAlias", "aliasEligible", "sanitizeAccountAlias", "saveAccountAlias", "sortCompactAccounts", "accountPace", "setCodexCompact", "setCodexAccountSort", "accountGroup", "setAccountGroup", "accountAttention", "accountMatchesFilters", "setAccountAttentionFilter", "sourceAlertsMuted", "setSourceAlertsMuted", "displayBarProviders", "codexAggregateSummary", "codexAggregateText", "setCodexAggregateEnabled", "maskAccountEmail", "emailParts", "maskEmailParts", "safeUsage", "sourceFetching", "sourceUpdatedLabel", "sourceIsStale", "sourceError", "sourceHint", "sourceRecoveryCommand", "availableSourceWindows", "selectedSourceWindowKey", "setSourceWindow", "sourceUsageWindow", "sourceWindowLabel", "validSourceId", "mergeProviders", "setProviderError", "finishFetch", "providerError", "providerHint", "providerRecoveryCommand", "classifyProviderFailure", "appendFetchStderr", "markFetchStarted", "providerUpdatedAt", "providerIsStale", "providerUpdatedLabel", "providerBalanceText", "barProviderText", "primaryUsage", "secondaryUsage", "tertiaryUsage", "claudeUsageWindow", "providerUsageWindows", "validNumber", "validUsageWindow", "hasZenBalance", "getUsageColor", "formatProviderName", "providerLogoPath", "providerTab", "currentProviders", "currentError", "normalizeBarSources", "legacyBarSources", "isBarSourceSelected", "toggleBarSource", "normalizeBarSourceWindows", "selectedWindowKey", "availableBarWindows", "barUsageWindow", "barWindowLabel", "setBarSourceWindow", "setLocalStatsEnabled", "selectBarProviders", "primaryLabel", "barTooltipText", "formatTimeUntil", "startFetch", "refreshProvider", "timeoutFetch", "savePluginSetting", "setUsageDisplayMode", "setNotificationsEnabled", "setEmailMaskMode", "setEmailMaskFill", "setEmailMaskCount", "setShowBarLabels", "setZenBalanceThreshold", "displayPercent", "alertWindows", "alertState", "alertPrefs", "removeAlertReservation", "removeAlertReservationForProvider", "saveAlertState", "baselineAlertSource", "evaluateProviderAlerts", "startNextAlert", "finishAlert", "localDayBounds", "parseLocalStats", "ensureLocalStats", "invalidateLocalStatsForDay", "refreshLocalStats", "finishLocalStats", "localStatsMissingBinary", "localStatsNeedsUpgrade", "timeoutLocalStats"];
     for (const name of names) root[name] = vm.runInContext(`(${functionSource(name)})`, context);
     return root;
 }
@@ -166,6 +310,53 @@ test("OpenRouter preserves zero spend and distinguishes uncapped from unknown li
     assert.throws(() => root.normalizeOpenRouter([{ provider: "openrouter", usage: { currency: "USD", limitUsd: 10, hasLimit: false } }]));
     assert.throws(() => root.normalizeOpenRouter([{ provider: "openrouter", usage: { currency: "USD", hasLimit: true } }]));
     assert.throws(() => root.normalizeOpenRouter([{ provider: "openrouter", usage: { currency: "USD", dailySpendUsd: -1 } }]));
+});
+
+test("OpenRouter normalized snapshots map safe USD amounts and retain stale data only for its exact source", () => {
+    const root = makeRoot();
+    const sourceId = "v1-" + "a".repeat(64);
+    const report = {
+        schemaVersion: 1,
+        observations: [{ provider: "openrouter", sourceId, observedAt: new Date(Date.now() - 1000).toISOString(), billing: { hasLimit: true, limitReset: "monthly", includesByok: true }, amounts: [
+            { kind: "spend", currency: "USD", value: "17.25" },
+            { kind: "spend", period: "daily", currency: "USD", value: "0" },
+            { kind: "spend", period: "weekly", currency: "USD", value: "5.50" },
+            { kind: "spend", period: "monthly", currency: "USD", value: "17.25" },
+            { kind: "limit", period: "monthly", currency: "USD", value: "20" },
+            { kind: "remaining", period: "monthly", currency: "USD", value: "2.75" },
+            { kind: "spend", period: "", currency: "API_KEY", value: "999" }
+        ] }],
+        errors: []
+    };
+    const snapshot = root.normalizeOpenRouterReport(report);
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot.usage)), { currency: "USD", spendUsd: 17.25, dailySpendUsd: 0, weeklySpendUsd: 5.5, monthlySpendUsd: 17.25, limitUsd: 20, remainingUsd: 2.75, hasLimit: true, limitReset: "monthly", includesByok: true });
+    root.openRouterUsage = snapshot.usage;
+    root.openRouterSourceId = sourceId;
+    root.openRouterObservedAt = snapshot.observedAt;
+    root.openRouterStale = false;
+    root.openRouterBuffer = JSON.stringify({ schemaVersion: 1, observations: [], errors: [{ provider: "openrouter", sourceId }] });
+    root.openRouterStarted = true;
+    root.openRouterExit(1);
+    assert.equal(root.openRouterUsage.spendUsd, 17.25);
+    assert.equal(root.openRouterStale, true);
+    assert.match(root.openRouterStatus, /Showing stale OpenRouter usage/);
+    root.openRouterBuffer = JSON.stringify({ schemaVersion: 1, observations: [], errors: [{ provider: "openrouter", sourceId: "v1-" + "b".repeat(64) }] });
+    root.openRouterExit(1);
+    assert.equal(root.openRouterUsage, null);
+    assert.equal(root.openRouterSourceId, "");
+    assert.equal(root.openRouterStale, false);
+    const privateSnapshot = JSON.parse(JSON.stringify(report));
+    privateSnapshot.observations[0].sourceId = null;
+    const withoutIdentity = root.normalizeOpenRouterReport(privateSnapshot);
+    assert.equal(withoutIdentity.sourceId, "");
+    root.openRouterUsage = withoutIdentity.usage;
+    root.openRouterSourceId = withoutIdentity.sourceId;
+    root.openRouterBuffer = JSON.stringify({ schemaVersion: 1, observations: [], errors: [{ provider: "openrouter", sourceId }] });
+    root.openRouterExit(1);
+    assert.equal(root.openRouterUsage, null);
+    assert.equal(root.openRouterStale, false);
+    assert.match(source, /fetch", "openrouter", "--force", "--format", "normalized", "--include-source/);
+    assert.match(source, /root\.openRouterUsage = null;[\s\S]*?root\.openRouterSourceId = "";[\s\S]*?root\.openRouterStale = false;[\s\S]*?OpenRouter request timed out/);
 });
 
 test("parses quota providers and Zen balance without treating it as quota", () => {

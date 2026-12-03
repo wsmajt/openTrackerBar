@@ -1,0 +1,26 @@
+openrouter.svg
+  Mark: OpenRouter, official brand glyph
+  Source: https://openrouter.ai/brand/logos/transparent/glyph/svg/glyph-ink.svg
+  The local file uses the official vector path with a monochrome fill.
+
+zai glyph
+  Mark: Z.ai, official site logo asset (glyph extracted from its official 30×30 mark)
+  Source: https://z-cdn.chatglm.cn/z-ai/static/logo.svg (linked by https://z.ai)
+  The upstream SVG does not state a separate license; use is limited to identifying the provider.
+
+opencode-go-light.svg / opencode-go-dark.svg
+  Mark: OpenCode, official square logo variant
+  Source: https://opencode.ai/brand/files/opencode-logo-light-square.svg and https://opencode.ai/brand/files/opencode-logo-dark-square.svg
+
+deepseek.svg
+  Mark: DeepSeek, official API documentation site logo mark
+  Source: https://api-docs.deepseek.com/img/logo-mark-light.svg
+  The local file uses the official vector path with its original monochrome fill; the upstream SVG does not state a separate license, and use is limited to identifying the provider.
+
+copilot.svg
+  Mark: GitHub Copilot, official Primer Octicons icon
+  Source: https://github.com/primer/octicons/blob/main/icons/copilot-24.svg
+  Local copy for provider identification.
+kimi.svg
+  Mark: Kimi Code, official Moonshot AI monochrome logo.
+  Source: https://raw.githubusercontent.com/MoonshotAI/kimi-code/main/KIMI%20CODE%20LOGO/All%20White.svg

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
@@ -13,6 +14,9 @@ Item {
     property real availableHeight: 420
     property bool loading: false
     property var usage: null
+    property string sourceId: ""
+    property string observedAt: ""
+    property bool stale: false
     property string status: ""
     property string outputBuffer: ""
     property string errorBuffer: ""
@@ -65,6 +69,47 @@ Item {
         };
     }
 
+    function normalizeReport(report) {
+        if (!report || report.schemaVersion !== 1 || !Array.isArray(report.observations) || !Array.isArray(report.errors))
+            throw new Error("Invalid normalized report");
+        var observation = report.observations.find(function (entry) { return entry && entry.provider === "zai"; });
+        if (!observation || (observation.sourceId !== null && (typeof observation.sourceId !== "string" || !/^v1-[0-9a-f]{64}$/.test(observation.sourceId))) || typeof observation.observedAt !== "string" || !Number.isFinite(Date.parse(observation.observedAt)))
+            throw new Error("Invalid snapshot metadata");
+        var plan = observation.billing && ["lite", "pro", "max"].indexOf(observation.billing.plan) >= 0 ? observation.billing.plan : "";
+        var usage = { plan: plan, fiveHour: null, weekly: null };
+        (observation.windows || []).forEach(function (window) {
+            if (!window || typeof window.usedPercent !== "number" || !Number.isFinite(window.usedPercent) || window.usedPercent < 0 || window.usedPercent > 100) return;
+            var value = { usedPercent: window.usedPercent };
+            if (typeof window.resetsAt === "string") value.resetsAt = window.resetsAt;
+            if (window.key === "fiveHour") usage.fiveHour = value;
+            if (window.key === "weekly") usage.weekly = value;
+        });
+        if (!usage.fiveHour && !usage.weekly) throw new Error("Missing usage windows");
+        return { usage: usage, sourceId: observation.sourceId || "", observedAt: observation.observedAt };
+    }
+
+    function matchingFailureSource(report) {
+        if (!report || !Array.isArray(report.errors)) return "";
+        var failure = report.errors.find(function (entry) { return entry && entry.provider === "zai"; });
+        return failure && typeof failure.sourceId === "string" && /^v1-[0-9a-f]{64}$/.test(failure.sourceId) ? failure.sourceId : "";
+    }
+
+    function reportFailure(message, report) {
+        var failedSource = matchingFailureSource(report);
+        loading = false;
+        if (usage && sourceId && failedSource === sourceId) {
+            stale = true;
+            status = "Showing stale usage from " + Qt.formatDateTime(new Date(Date.parse(observedAt)), "d MMM, h:mm AP") + ". " + message;
+        } else {
+            usage = null;
+            sourceId = "";
+            observedAt = "";
+            stale = false;
+            status = message;
+        }
+        watchdog.stop();
+    }
+
     function refresh() {
         if (loading || awaitingExit)
             return;
@@ -85,6 +130,9 @@ Item {
     function fail(message) {
         loading = false;
         usage = null;
+        sourceId = "";
+        observedAt = "";
+        stale = false;
         status = message;
         watchdog.stop();
     }
@@ -93,6 +141,10 @@ Item {
         timedOut = true;
         awaitingExit = true;
         loading = false;
+        usage = null;
+        sourceId = "";
+        observedAt = "";
+        stale = false;
         status = message;
         watchdog.stop();
         if (awaitingExit)
@@ -111,21 +163,25 @@ Item {
         loading = false;
         if (exitCode !== 0) {
             var output = String(errorBuffer || "").toLowerCase();
-            if (!processStarted)
-                fail("OpenTracker CLI could not start. Install or update it, then try again.");
-            else if (/unknown command|unknown subcommand|unknown provider/.test(output))
-                fail("Z.ai needs a newer OpenTracker CLI. Update it, then retry.");
-            else if (/not configured|not logged in|no credentials/.test(output))
-                fail("Z.ai is not configured. Run opentracker login zai, then retry.");
-            else
-                fail("Could not load Z.ai usage. Check your API key and try again.");
+            var message = "Could not load Z.ai usage. Check your API key and try again.";
+            if (!processStarted) message = "OpenTracker CLI could not start. Install or update it, then try again.";
+            else if (/unknown command|unknown subcommand|unknown provider/.test(output)) message = "Z.ai needs a newer OpenTracker CLI. Update it, then retry.";
+            else if (/not configured|not logged in|no credentials/.test(output)) message = "Z.ai is not configured. Run opentracker login zai, then retry.";
+            try { reportFailure(message, processStarted ? JSON.parse(outputBuffer) : null); }
+            catch (error) { fail(message); }
             return;
         }
         try {
-            usage = normalize(JSON.parse(outputBuffer));
+            var result = normalizeReport(JSON.parse(outputBuffer));
+            usage = result.usage;
+            sourceId = result.sourceId;
+            observedAt = result.observedAt;
+            stale = false;
             status = "";
         } catch (error) {
-            fail("OpenTracker returned Z.ai data this view cannot read. Update it, then retry.");
+            var report = null;
+            try { report = JSON.parse(outputBuffer); } catch (parseError) {}
+            reportFailure("OpenTracker returned Z.ai data this view cannot read. Update it, then retry.", report);
         }
     }
 
@@ -164,6 +220,35 @@ Item {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.spacingS
+                    Item {
+                        width: 20
+                        height: 20
+                        anchors.verticalCenter: parent.verticalCenter
+                        Image {
+                            id: zaiLogoMask
+                            anchors.fill: parent
+                            source: Qt.resolvedUrl("icons/zai.svg")
+                            sourceSize.width: width
+                            sourceSize.height: height
+                            fillMode: Image.PreserveAspectFit
+                            visible: false
+                        }
+                        Rectangle {
+                            id: zaiLogoColor
+                            width: 20
+                            height: 20
+                            color: Theme.surfaceText
+                            visible: false
+                        }
+                        MultiEffect {
+                            anchors.fill: parent
+                            source: zaiLogoColor
+                            maskEnabled: true
+                            maskSource: zaiLogoMask
+                            maskThresholdMin: 0
+                            maskSpreadAtMin: 0
+                        }
+                    }
                     StyledText {
                         text: "Z.ai"
                         font.pixelSize: Theme.fontSizeMedium
@@ -269,7 +354,7 @@ Item {
 
     Process {
         id: fetchProcess
-        command: ["opentracker", "fetch", "zai"]
+        command: ["opentracker", "fetch", "zai", "--format", "normalized", "--include-source"]
         stdout: SplitParser {
             splitMarker: ""
             onRead: data => {

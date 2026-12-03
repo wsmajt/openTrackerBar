@@ -64,13 +64,13 @@ The CLI combines a local Codex account with a matching proxy account only when t
 
 Account identifiers are retained in local DMS plugin settings and alert state to keep pins and alert history associated with the correct account. Proxy accounts are identified by their CLIProxyAPI auth index, so seats that share an account ID keep separate pins and history. Pins saved by older widget versions that keyed Codex accounts by account ID no longer match; pin those accounts again if they disappear from the bar. When an email is available, the widget shows only a masked hint in account labels; it does not store the full email in settings or alert state. Proxy credentials and configuration remain managed by opentracker.
 
-Codex proxy account cards include a **Local account name** field with a **Save** button. It appears on expanded cards for Codex accounts exposed through CLIProxyAPI that have a stable auth index, and it stores a short private label in local DMS plugin settings, keyed by that auth index. The label is shown in place of the masked email label in the account's bar and popout names; it never leaves the widget and does not change anything in opentracker. Saving accepts only a plain short name: emails, token-like strings, and long opaque values are rejected, and each name must be unique across your Codex proxy accounts, ignoring case. Saving an empty field clears the label. A rejected save shows a short hint under the field and keeps the previous label.
+On an expanded Codex proxy card, select the small add/edit name action to open the alias editor. Save with the checkmark or Enter; cancel with the close button. The short label replaces the masked email in the bar and popout, stays in local DMS settings under the account’s auth index, and does not change opentracker credentials. Email addresses and token-like strings are rejected; saving a blank name clears it.
 
-Each account card can be collapsed and expanded individually with the chevron button on the card, keeping a long account list readable. Collapse state is kept per account until the widget reloads; it is not saved as a preference. The popout caps the account list at the combined height of its first three account cards, and lower when the screen has less room; cards beyond that scroll.
+Each account card can be collapsed and expanded individually. Eligible proxy account cards retain their collapse state in local widget settings. The popout caps the account list at the height of the first three cards or the available screen space, whichever is smaller.
 
-On the Codex tab, the account list header has a **Compact view** toggle. It replaces the cards with one line per account showing the account label, each reported window's remaining percentage, its reset time when known, and the account's last update time, marked stale when applicable. Each line carries a **Details** button that returns to the card view; the toggle then reads **Show cards**. The compact list scrolls within its own bounded area, and opening the Subscriptions disclosure hides it until it is closed. Like collapse state, the compact choice is not saved as a preference and resets when the widget reloads.
+The icon next to **Codex** switches between cards and a compact account list. Its tooltip names the action. The list shows remaining percentages, known reset times and freshness. **Details** switches to the card view and scrolls to the selected account. Both compact mode and its sort order are saved locally. Use local groups and the attention filter to narrow the list without merging accounts or changing credentials. Individual proxy account quota alerts can be muted without changing their pins.
 
-While compact view is on, an **Order** button next to it cycles the compact list through three orders: **default** keeps the CLI's account order, **session headroom** puts accounts with the most remaining session capacity first, and **next reset** puts the account whose window resets soonest first. In the headroom and next-reset orders, accounts without the needed window and stale accounts sort last. The order choice is also session-only and resets when the widget reloads.
+The order control cycles between the default CLI order, most session headroom and next reset. Unavailable or stale readings do not take priority over fresh readings. On supported usage windows, the pace hint compares observed usage with elapsed time; it does not forecast exhaustion.
 
 Codex cards show available banked resets when opentracker reports them; an unknown count is not treated as zero. This information is read-only: the widget does not provide or execute a reset action.
 
@@ -110,6 +110,20 @@ It requires an `opentracker` build supporting `opentracker fetch zai` and a z.ai
 
 The panel lists the plan level when z.ai reports one, and one row per reported window, **5-hour** and **Weekly**, with the used percentage, the reset time when z.ai supplies one, and a progress bar colored by usage. A reported zero is shown as `0% used`; missing windows and reset times are not invented. Failures show inside the panel only: an unconfigured key says to run `opentracker login zai`, and a missing CLI, a CLI too old to know the command, a timeout, or output this view cannot read each show their own message. The z.ai provider is experimental in opentracker itself; see the opentracker README for its limits.
 
+### DeepSeek balance
+
+Next to the **Z.ai** button in the tab row, a **DeepSeek** button opens a DeepSeek balance panel. Like the OpenRouter and Z.ai panels, it is requested on demand and never during periodic quota refreshes, and it is not part of bar pinning or notifications: opening the panel starts a fetch when it has no data and no status message yet, and a **Refresh** button re-runs the fetch whenever one is not already running; after a failure the button reads **Retry**.
+
+It requires an `opentracker` build supporting `opentracker fetch deepseek` and a DeepSeek API key configured through opentracker: save one with `opentracker login deepseek` or set `OPENTRACKER_DEEPSEEK_API_KEY`. The key is handled by opentracker, not by this plugin.
+
+The panel lists one row per currency DeepSeek reports, **USD** or **CNY**: the total balance, with the granted and topped-up amounts when DeepSeek reports the split, exactly as returned. A zero total is highlighted in the error color. When DeepSeek reports the balance as insufficient for API calls, the reported balance rows are still shown alongside a distinct insufficient-balance warning; a no-balance-report notice appears only when DeepSeek returns no balances at all. Failures show inside the panel only: an unconfigured key says to run `opentracker login deepseek`, and a missing CLI, a CLI too old to know the command, a timeout, or output this view cannot read each show their own message. This is a prepaid balance, not usage quota windows; see the opentracker README for the provider's details.
+
+### Provider icons
+
+Each provider visible in the bar has its own SVG brand mark in the plugin's `icons` directory; no provider is rendered with a generic or missing icon. Codex and OpenCode Go ship separate light and dark variants; other providers use a single mark. OpenCode Go and Zen share the OpenCode mark because they are the same service and login, and a CLIProxyAPI account uses the mark of the Codex or Claude family it appears in.
+
+Third-party marks are used only as local brand logos for their provider. Their source and license are recorded in `icons/ATTRIBUTION.txt`; when a new provider mark is added, add its entry there too.
+
 ### Display and notifications
 
 Open the preferences section in the widget popout to choose **Used** or **Remaining**. The setting applies to quota percentages and progress bars, not to the Zen dollar balance. Warning colors always reflect usage: 5% remaining is still a high-usage warning.
@@ -140,3 +154,16 @@ These offline tests exercise the plugin's JavaScript helpers with synthetic fixt
 
 ## Credits
 [zakstam](https://github.com/zakstam/dms-codexbar) - dms-codexbar
+### Copilot and Kimi Code
+
+**Copilot** shows the personal GitHub billing report for the current UTC month, without inferring an included allowance or percent remaining. Supply a classic GitHub PAT through `OPENTRACKER_COPILOT_TOKEN`. Organization-managed seats are not included.
+
+**Kimi** shows experimental Kimi Code quota windows, not Moonshot billing. Configure `OPENTRACKER_KIMI_ACCESS_TOKEN` and, for an international account, set `OPENTRACKER_KIMI_REGION=global`. The CLI accepts `OPENTRACKER_KIMI_API_KEY` as an experimental fallback. Both views fetch on demand; neither has been validated against a live plan in this development environment.
+
+### Subscriptions, history and reminders
+
+**Subscriptions** lists the reported dates from `opentracker subscriptions all`, currently covering Codex through CLIProxyAPI and OpenCode Go. It lets you filter by provider and renewal status. It shows an access period or renewal status, not a confirmed card charge. Codex workspace subscription rows remain separate from per-seat limits.
+
+**History** shows the latest local measurements alongside the previous saved reading for the same source. Select **Record now** to explicitly collect a sample. The history covers up to 14 days; proxy sources without verified identity are excluded. Balance changes are not spending totals.
+
+**Reminders** are off by default. While the view is active, it checks Codex plan dates only if the endpoint provides both an exact time and independent account confirmation. Quota reset reminders also require opting in to history recording. Missing and unverified dates do not trigger alerts. Reset confirmation requires a newer observed window with lower usage across the reset boundary. Delivery is local and deduplicated for the current widget session.
