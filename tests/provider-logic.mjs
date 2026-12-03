@@ -33,6 +33,30 @@ test("Codex compact view summarizes reported windows and restores cards for deta
     assert.match(source, /root\.subscriptionsExpanded \|\| root\.codexCompact/);
 });
 
+test("aliases save only for real proxy auth indexes and reject unsafe or duplicate labels", () => {
+    const root = makeRoot();
+    const a = { provider: "codex", origin: "cliproxyapi", sourceId: "cliproxyapi:codex:acct-a", aliasEligible: true };
+    const b = { provider: "codex", origin: "cliproxyapi", sourceId: "cliproxyapi:codex:acct-b", aliasEligible: true };
+    const local = { provider: "codex", origin: "local", sourceId: "codex" };
+    root.providers = [a, b, local];
+    root.pluginData = {};
+    const saved = [];
+    root.pluginService = { savePluginData: (_id, key, value) => { saved.push([key, value]); root.pluginData[key] = value; return true; } };
+    assert.equal(root.saveAccountAlias(a.sourceId, " Work "), true);
+    assert.equal(root.accountAlias(a.sourceId), "Work");
+    for (const unsafe of ["name@example.com", "<b>name</b>", "sk-secret", "bad\nname", "x".repeat(41)]) assert.equal(root.saveAccountAlias(a.sourceId, unsafe), false);
+    assert.equal(root.saveAccountAlias(b.sourceId, "work"), false);
+    assert.equal(root.saveAccountAlias("cliproxyapi:codex:legacy", "Legacy"), false);
+    assert.equal(root.saveAccountAlias(local.sourceId, "Local"), false);
+    assert.equal(root.saveAccountAlias(a.sourceId, ""), true);
+    assert.equal(root.accountAlias(a.sourceId), "");
+    root.pluginData.accountAliases[a.sourceId] = "<img src=x>";
+    assert.equal(root.accountAlias(a.sourceId), "");
+    root.pluginData.accountAliases[a.sourceId] = "A".repeat(44);
+    assert.equal(root.accountAlias(a.sourceId), "");
+    assert.match(source, /interval: root\.fetchTimeoutMs \+ 4000/);
+});
+
 test("OpenRouter fetch is on demand and validates reported USD amounts and limit semantics", () => {
     assert.match(source, /objectName: "openRouterToggle"/);
     assert.match(source, /command: \["opentracker", "fetch", "openrouter"\]/);
@@ -41,8 +65,43 @@ test("OpenRouter fetch is on demand and validates reported USD amounts and limit
     assert.match(source, /No spending cap/);
     assert.match(source, /!root\.openRouterExpanded && root\.activeTab === tabDelegate\.modelData\.id/);
     assert.match(source, /root\.openRouterExpanded = false;[\s\S]*?root\.activeTab = tabDelegate\.modelData\.id/);
-    assert.match(source, /!root\.openRouterExpanded && root\.currentError\(\)/);
-    assert.match(source, /!root\.openRouterExpanded && root\.activeTab === "openai"/);
+    assert.match(source, /!root\.openRouterExpanded && !root\.zaiExpanded && root\.currentError\(\)/);
+    assert.match(source, /!root\.openRouterExpanded && !root\.zaiExpanded && root\.activeTab === "openai"/);
+    assert.match(source, /visible: !contentWrapper\.preferencesExpanded && !root\.zaiExpanded/);
+    assert.match(source, /id: zaiPaneLoader[\s\S]*?source: Qt\.resolvedUrl\("ZaiPane\.qml"\)[\s\S]*?item\.objectName = "zaiPane"/);
+    assert.match(source, /item\.active = Qt\.binding\(function \(\) \{ return zaiPaneLoader\.visible; \}\)/);
+});
+
+test("Codex aggregate replaces only displayed Codex pins and counts fresh complete windows", () => {
+    assert.match(source, /objectName: "codexAggregateToggle"/);
+    assert.match(source, /objectName: barProviderDelegate\.modelData\.provider === "codex-aggregate" \? "codexAggregatePill"/);
+    const root = makeRoot();
+    root.pluginData = {};
+    root.providers = [{ provider: "opencode-go", sourceId: "opencode-go" }];
+    root.barSources = ["codex", "opencode-go"];
+    root.barProviders = [
+        { provider: "opencode-go", sourceId: "opencode-go", usage: { rolling: { usedPercent: 12 } } },
+        { provider: "codex", sourceId: "cliproxyapi:codex:a", usage: { primary: { usedPercent: 20 }, weekly: { usedPercent: 50 } } },
+        { provider: "codex", sourceId: "cliproxyapi:codex:b", usage: { primary: { usedPercent: 100 }, weekly: { usedPercent: 50 } } },
+        { provider: "codex", sourceId: "cliproxyapi:codex:c", usage: { primary: { usedPercent: 20 } } },
+        { provider: "codex", sourceId: "cliproxyapi:codex:d", usage: { primary: { usedPercent: 20 }, weekly: { usedPercent: 20 } } }
+    ];
+    root.openaiProviders = root.barProviders;
+    root.clockNow = 10;
+    root.refreshIntervalMs = 10000;
+    root.providerTimes = { "cliproxyapi:codex:a": 10, "cliproxyapi:codex:b": 10, "cliproxyapi:codex:c": 10, "cliproxyapi:codex:d": 0 };
+    root.providerStale = { "cliproxyapi:codex:d": true };
+    root.codexAggregateEnabled = true;
+    assert.deepEqual(JSON.parse(JSON.stringify(root.codexAggregateSummary())), { ready: 1, exhausted: 1, stale: 1, unknown: 1 });
+    const displayed = root.displayBarProviders();
+    assert.equal(displayed.filter(p => p.provider === "codex-aggregate").length, 1);
+    assert.equal(displayed.some(p => p.provider === "codex"), false);
+    assert.equal(displayed.some(p => p.provider === "opencode-go"), true);
+    assert.equal(root.barSources.includes("codex"), true);
+    const calls = [];
+    root.pluginService = { savePluginData: (...args) => { calls.push(args); return true; } };
+    assert.equal(root.setCodexAggregateEnabled(false), true);
+    assert.deepEqual(calls, [["openTrackerBar", "codexAggregateEnabled", false]]);
 });
 
 function functionSource(name) {
@@ -85,7 +144,7 @@ function makeRoot() {
     for (const key of ["providerErrors", "providerTimes", "clockNow", "refreshIntervalMs", "fetchActive", "fetchTimeouts", "fetchAwaitingExit", "fetchStarted", "fetchStderr", "pendingFetches", "isLoading", "activeTab", "localStatsEnabled", "localStats", "localStatsLoading", "localStatsError", "localStatsBuffer", "localStatsStderr", "localStatsStarted", "localStatsAwaitingExit", "localStatsUpdatedAt", "interactionActive", "barSourceWindows", "claudeProviders", "claudeError"])
         Object.defineProperty(globals, key, { get: () => root[key], set: value => { root[key] = value; } });
     const context = vm.createContext(globals);
-    const names = ["isResetArray", "resetCreditsOf", "resetExpiryInfo", "normalizeOpenRouter", "openRouterAmount", "openRouterPeriod", "openRouterExit", "fetchOpenRouter", "parseProviderOutput", "inspectFamilyOutput", "normalizeFamilyOutput", "commitFamilyOutput", "markFamilyStale", "sourceIdOf", "sourceKind", "sourceName", "maskAccountEmail", "emailParts", "maskEmailParts", "safeUsage", "sourceFetching", "sourceUpdatedLabel", "sourceIsStale", "sourceError", "sourceHint", "sourceRecoveryCommand", "availableSourceWindows", "selectedSourceWindowKey", "setSourceWindow", "sourceUsageWindow", "sourceWindowLabel", "validSourceId", "mergeProviders", "setProviderError", "finishFetch", "providerError", "providerHint", "providerRecoveryCommand", "classifyProviderFailure", "appendFetchStderr", "markFetchStarted", "providerUpdatedAt", "providerIsStale", "providerUpdatedLabel", "providerBalanceText", "barProviderText", "primaryUsage", "secondaryUsage", "tertiaryUsage", "claudeUsageWindow", "providerUsageWindows", "validNumber", "validUsageWindow", "hasZenBalance", "getUsageColor", "formatProviderName", "providerLogoPath", "providerTab", "currentProviders", "currentError", "normalizeBarSources", "legacyBarSources", "isBarSourceSelected", "toggleBarSource", "normalizeBarSourceWindows", "selectedWindowKey", "availableBarWindows", "barUsageWindow", "barWindowLabel", "setBarSourceWindow", "setLocalStatsEnabled", "selectBarProviders", "primaryLabel", "barTooltipText", "formatTimeUntil", "startFetch", "refreshProvider", "timeoutFetch", "savePluginSetting", "setUsageDisplayMode", "setNotificationsEnabled", "setEmailMaskMode", "setEmailMaskFill", "setEmailMaskCount", "setShowBarLabels", "setZenBalanceThreshold", "displayPercent", "alertWindows", "alertState", "alertPrefs", "removeAlertReservation", "removeAlertReservationForProvider", "saveAlertState", "baselineAlertSource", "evaluateProviderAlerts", "startNextAlert", "finishAlert", "localDayBounds", "parseLocalStats", "ensureLocalStats", "invalidateLocalStatsForDay", "refreshLocalStats", "finishLocalStats", "localStatsMissingBinary", "localStatsNeedsUpgrade", "timeoutLocalStats"];
+    const names = ["isResetArray", "resetCreditsOf", "resetExpiryInfo", "normalizeOpenRouter", "openRouterAmount", "openRouterPeriod", "openRouterExit", "fetchOpenRouter", "parseProviderOutput", "inspectFamilyOutput", "normalizeFamilyOutput", "commitFamilyOutput", "markFamilyStale", "sourceIdOf", "sourceKind", "sourceName", "accountAlias", "aliasEligible", "sanitizeAccountAlias", "saveAccountAlias", "sortCompactAccounts", "displayBarProviders", "codexAggregateSummary", "codexAggregateText", "setCodexAggregateEnabled", "maskAccountEmail", "emailParts", "maskEmailParts", "safeUsage", "sourceFetching", "sourceUpdatedLabel", "sourceIsStale", "sourceError", "sourceHint", "sourceRecoveryCommand", "availableSourceWindows", "selectedSourceWindowKey", "setSourceWindow", "sourceUsageWindow", "sourceWindowLabel", "validSourceId", "mergeProviders", "setProviderError", "finishFetch", "providerError", "providerHint", "providerRecoveryCommand", "classifyProviderFailure", "appendFetchStderr", "markFetchStarted", "providerUpdatedAt", "providerIsStale", "providerUpdatedLabel", "providerBalanceText", "barProviderText", "primaryUsage", "secondaryUsage", "tertiaryUsage", "claudeUsageWindow", "providerUsageWindows", "validNumber", "validUsageWindow", "hasZenBalance", "getUsageColor", "formatProviderName", "providerLogoPath", "providerTab", "currentProviders", "currentError", "normalizeBarSources", "legacyBarSources", "isBarSourceSelected", "toggleBarSource", "normalizeBarSourceWindows", "selectedWindowKey", "availableBarWindows", "barUsageWindow", "barWindowLabel", "setBarSourceWindow", "setLocalStatsEnabled", "selectBarProviders", "primaryLabel", "barTooltipText", "formatTimeUntil", "startFetch", "refreshProvider", "timeoutFetch", "savePluginSetting", "setUsageDisplayMode", "setNotificationsEnabled", "setEmailMaskMode", "setEmailMaskFill", "setEmailMaskCount", "setShowBarLabels", "setZenBalanceThreshold", "displayPercent", "alertWindows", "alertState", "alertPrefs", "removeAlertReservation", "removeAlertReservationForProvider", "saveAlertState", "baselineAlertSource", "evaluateProviderAlerts", "startNextAlert", "finishAlert", "localDayBounds", "parseLocalStats", "ensureLocalStats", "invalidateLocalStatsForDay", "refreshLocalStats", "finishLocalStats", "localStatsMissingBinary", "localStatsNeedsUpgrade", "timeoutLocalStats"];
     for (const name of names) root[name] = vm.runInContext(`(${functionSource(name)})`, context);
     return root;
 }

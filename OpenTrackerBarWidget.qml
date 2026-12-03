@@ -50,6 +50,7 @@ PluginComponent {
     readonly property string emailMaskFill: root.pluginData && root.pluginData.emailMaskFill === "•" ? "•" : "*"
     readonly property int emailMaskCount: root.pluginData && [1, 2, 3].indexOf(root.pluginData.emailMaskCount) !== -1 ? root.pluginData.emailMaskCount : 3
     readonly property bool showBarLabels: !root.pluginData || root.pluginData.showBarLabels !== false
+    readonly property bool codexAggregateEnabled: root.pluginData && root.pluginData.codexAggregateEnabled === true
     readonly property real zenBalanceThreshold: {
         var value = root.pluginData ? root.validNumber(root.pluginData.zenBalanceThreshold) : null;
         return value !== null && value >= 0 ? value : 1;
@@ -72,7 +73,10 @@ PluginComponent {
     property bool localStatsStarted: false
     property bool subscriptionsExpanded: false
     property bool codexCompact: false
+    property string codexAccountSort: "default"
+    property string accountAliasStatus: ""
     property bool openRouterExpanded: false
+    property bool zaiExpanded: false
     property bool openRouterLoading: false
     property string openRouterStatus: ""
     property var openRouterUsage: null
@@ -195,6 +199,14 @@ PluginComponent {
     }
 
     readonly property var barProviders: root.selectBarProviders(root.providers, root.barSources)
+    readonly property var displayedBarProviders: root.displayBarProviders()
+
+    function displayBarProviders() {
+        if (!root.codexAggregateEnabled || !root.barSources.some(function (id) { return root.sourceKind(id) === "codex"; })) return root.barProviders;
+        var others = root.barProviders.filter(function (item) { return root.sourceKind(root.sourceIdOf(item)) !== "codex"; });
+        others.push({ provider: "codex-aggregate", sourceId: "codex-aggregate", usage: {} });
+        return others;
+    }
 
     function normalizeBarSources(value) {
         var allowed = ["opencode-go", "opencode-zen", "codex", "claude"];
@@ -295,6 +307,8 @@ PluginComponent {
     }
     function sourceName(item) {
         if (!item) return "";
+        var savedAlias = root.accountAlias(root.sourceIdOf(item));
+        if (savedAlias) return root.formatProviderName(root.sourceKind(root.sourceIdOf(item))) + " · " + savedAlias;
         var kind = root.sourceKind(root.sourceIdOf(item));
         var label = item.sourceEmailParts ? root.maskEmailParts(item.sourceEmailParts) : item.accountLabel;
         if (label) {
@@ -305,6 +319,28 @@ PluginComponent {
         if (item.origin !== "cliproxyapi") return root.formatProviderName(item.provider);
         var id = root.sourceIdOf(item), kind = root.sourceKind(id), peers = root.providers.filter(function (entry) { return entry && entry.origin === "cliproxyapi" && root.sourceKind(root.sourceIdOf(entry)) === kind; }).slice().sort(function (a, b) { return root.sourceIdOf(a) < root.sourceIdOf(b) ? -1 : 1; });
         return root.formatProviderName(kind) + " · Proxy " + (peers.findIndex(function (entry) { return root.sourceIdOf(entry) === id; }) + 1);
+    }
+    function accountAlias(sourceId) {
+        var aliases = root.pluginData && root.pluginData.accountAliases;
+        var item = root.providers.find(function (entry) { return root.sourceIdOf(entry) === sourceId; });
+        return root.aliasEligible(item) && aliases && typeof aliases === "object" ? root.sanitizeAccountAlias(aliases[sourceId]) : "";
+    }
+    function aliasEligible(item) { return !!item && item.provider === "codex" && item.origin === "cliproxyapi" && item.aliasEligible === true && root.validSourceId(root.sourceIdOf(item)); }
+    function sanitizeAccountAlias(value) {
+        if (typeof value !== "string" || /[\u0000-\u001f\u007f<>]/.test(value)) return "";
+        var alias = value.trim();
+        if (!alias || alias.length > 40 || /\S+@\S+/.test(alias) || /^(?:sk-|sess-|eyJ)/i.test(alias) || /^[A-Za-z0-9+/_=-]{40,}$/.test(alias)) return "";
+        return alias;
+    }
+    function saveAccountAlias(sourceId, value) {
+        var item = root.providers.find(function (entry) { return root.sourceIdOf(entry) === sourceId; });
+        if (!root.aliasEligible(item) || typeof value !== "string") return false;
+        var alias = root.sanitizeAccountAlias(value);
+        if (value.trim() && !alias) return false;
+        var next = Object.assign({}, root.pluginData && root.pluginData.accountAliases || {});
+        if (alias && root.providers.some(function (entry) { return root.sourceIdOf(entry) !== sourceId && root.aliasEligible(entry) && root.accountAlias(root.sourceIdOf(entry)).toLowerCase() === alias.toLowerCase(); })) return false;
+        if (alias) next[sourceId] = alias; else delete next[sourceId];
+        return root.savePluginSetting("accountAliases", next);
     }
     function sourceFetching(id) { return !!root.fetchActive[root.sourceKind(id)]; }
     function sourceUpdatedLabel(id) { return root.providerUpdatedLabel(id); }
@@ -392,6 +428,30 @@ PluginComponent {
 
     function setShowBarLabels(enabled) {
         return typeof enabled === "boolean" && root.savePluginSetting("showBarLabels", enabled);
+    }
+    function setCodexAggregateEnabled(enabled) {
+        return typeof enabled === "boolean" && root.savePluginSetting("codexAggregateEnabled", enabled);
+    }
+    function codexAggregateSummary() {
+        var ready = 0, exhausted = 0, stale = 0, unknown = 0;
+        root.openaiProviders.filter(function (item) { return item && root.sourceKind(root.sourceIdOf(item)) === "codex"; }).forEach(function (item) {
+            var id = root.sourceIdOf(item), primary = root.primaryUsage(item.usage), weekly = root.secondaryUsage(item.usage);
+            if (root.sourceIsStale(id)) { stale++; return; }
+            if (!root.providerUpdatedAt(id)) { unknown++; return; }
+            if (!primary || !weekly) { unknown++; return; }
+            if (Number(primary.usedPercent) >= 100 || Number(weekly.usedPercent) >= 100) exhausted++;
+            else ready++;
+        });
+        return { ready: ready, exhausted: exhausted, stale: stale, unknown: unknown };
+    }
+    function codexAggregateText() {
+        var counts = root.codexAggregateSummary();
+        var total = root.openaiProviders.filter(function (item) { return item && root.sourceKind(root.sourceIdOf(item)) === "codex"; }).length;
+        return counts.ready + "/" + total + " ready" + (counts.unknown ? " · " + counts.unknown + " unknown" : "");
+    }
+    function codexAggregateTooltip() {
+        var counts = root.codexAggregateSummary();
+        return "Codex accounts: " + counts.ready + " ready, " + counts.exhausted + " exhausted, " + counts.stale + " stale, " + counts.unknown + " unknown. Counts usage only. This does not switch accounts automatically.";
     }
 
     function subscriptionSemantics(row) {
@@ -565,6 +625,7 @@ PluginComponent {
 
     function providerLogoPath(provider) {
         var isLight = !!SessionData.isLightMode;
+        if (provider === "codex-aggregate") provider = "codex";
         if (provider === "opencode" || provider === "opencode-go" || provider === "opencode-zen") {
             return isLight ? "icons/opencode-go-dark.svg" : "icons/opencode-go-light.svg";
         }
@@ -677,7 +738,8 @@ PluginComponent {
     }
 
     function barTooltipText() {
-        return root.barProviders.map(function (provider) {
+        var displayItems = root.displayBarProviders ? root.displayBarProviders() : root.barProviders;
+        var details = displayItems.filter(function (provider) { return provider.provider !== "codex-aggregate"; }).map(function (provider) {
             var id = root.sourceIdOf(provider);
             var quota = root.barUsageWindow(id, provider.usage);
             var details = (quota ? root.barWindowLabel(id, provider.usage) + " (" + root.usageDisplayMode + ")" : "Balance") + " " + root.barProviderText(provider);
@@ -695,7 +757,9 @@ PluginComponent {
             if (root.providerIsStale(id))
                 details += " · stale";
             return root.sourceName(provider) + ": " + details;
-        }).join("\n");
+        });
+        if (displayItems.some(function (item) { return item.provider === "codex-aggregate"; })) details.unshift(root.codexAggregateTooltip());
+        return details.join("\n");
     }
 
     function validUsageWindow(value) {
@@ -731,6 +795,27 @@ PluginComponent {
             }
             return text;
         }).join(" · ");
+    }
+
+    function sortCompactAccounts(accounts, mode) {
+        mode = mode || root.codexAccountSort;
+        return accounts.slice().sort(function (a, b) {
+            if (mode === "default") return 0;
+            var staleA = root.sourceIsStale(root.sourceIdOf(a)), staleB = root.sourceIsStale(root.sourceIdOf(b));
+            if (staleA !== staleB) return staleA ? 1 : -1;
+            function metric(item) {
+                var windows = root.providerUsageWindows("codex", item && item.usage);
+                var session = windows.find(function (w) { return w.key === "primary"; });
+                if (mode === "headroom") return session ? { rank: 0, value: 100 - Math.max(0, Math.min(100, Number(session.window.usedPercent))) } : { rank: 1, value: 0 };
+                var resets = windows.map(function (w) { return Date.parse(w.window.resetsAt || ""); }).filter(function (time) { return Number.isFinite(time) && time > root.clockNow; });
+                return resets.length ? { rank: 0, value: Math.min.apply(Math, resets) } : { rank: 1, value: 0 };
+            }
+            var ma = metric(a), mb = metric(b);
+            if (ma.rank !== mb.rank) return ma.rank - mb.rank;
+            if (ma.value !== mb.value) return mode === "headroom" ? mb.value - ma.value : ma.value - mb.value;
+            var ia = root.sourceIdOf(a), ib = root.sourceIdOf(b);
+            return ia < ib ? -1 : ia > ib ? 1 : 0;
+        });
     }
 
     function normalizeOpenRouter(data) {
@@ -841,7 +926,7 @@ PluginComponent {
         var hasInvalid = false;
         data.forEach(function (item) {
             if (!item || typeof item !== "object" || Array.isArray(item)) { hasInvalid = true; return; }
-            var kind, sourceId, origin, usage, accountLabel = "", sourceEmailParts = null;
+            var kind, sourceId, origin, usage, accountLabel = "", sourceEmailParts = null, aliasEligible = false;
             if (item.provider === target) {
                 kind = target; sourceId = target; origin = "local"; sourceEmailParts = root.emailParts(item.usage && item.usage.accountEmail); accountLabel = sourceEmailParts ? root.maskEmailParts(sourceEmailParts, "prefix", "*", 3) : ""; usage = root.safeUsage(item.usage);
             }
@@ -849,6 +934,7 @@ PluginComponent {
                 kind = target;
                 var identity = item.usage.authIndex;
                 if (target === "codex" && typeof identity === "undefined") identity = item.usage.accountId;
+                aliasEligible = target === "codex" && typeof item.usage.authIndex === "string" && /^[A-Za-z0-9._-]+$/.test(item.usage.authIndex);
                 sourceId = typeof identity === "string" ? "cliproxyapi:" + target + ":" + identity : "";
                 if (!root.validSourceId(sourceId)) { hasInvalid = true; return; }
                 origin = "cliproxyapi"; sourceEmailParts = root.emailParts(item.usage.accountEmail || (item.usage.usage && item.usage.usage.accountEmail)); accountLabel = sourceEmailParts ? root.maskEmailParts(sourceEmailParts, "prefix", "*", 3) : ""; usage = root.safeUsage(item.usage.usage);
@@ -859,7 +945,7 @@ PluginComponent {
                 if (sourceId) invalidIds[sourceId] = true;
                 return;
             }
-            normalized.push({ provider: kind, sourceId: sourceId, origin: origin, usage: usage, accountLabel: accountLabel, sourceEmailParts: sourceEmailParts });
+            normalized.push({ provider: kind, sourceId: sourceId, origin: origin, usage: usage, accountLabel: accountLabel, sourceEmailParts: sourceEmailParts, aliasEligible: aliasEligible });
         });
         var seen = ({});
         normalized = normalized.filter(function (entry) { if (seen[entry.sourceId]) return false; seen[entry.sourceId] = true; return true; });
@@ -1490,7 +1576,7 @@ PluginComponent {
 
     Timer { id: watchdogGo; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("opencode-go", procOpencode) }
     Timer { id: watchdogZen; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("opencode-zen", procOpencodeZen) }
-    Timer { id: watchdogCodex; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("codex", procOpenai) }
+    Timer { id: watchdogCodex; interval: root.fetchTimeoutMs + 4000; repeat: false; onTriggered: root.timeoutFetch("codex", procOpenai) }
     Timer { id: watchdogClaude; interval: root.fetchTimeoutMs; repeat: false; onTriggered: root.timeoutFetch("claude", procClaude) }
     Timer {
         id: subscriptionsWatchdog
@@ -1604,7 +1690,7 @@ PluginComponent {
                 spacing: Theme.spacingXS
 
                 Repeater {
-                    model: root.barProviders
+                    model: root.displayedBarProviders
 
                     Row {
                         id: barProviderDelegate
@@ -1640,7 +1726,7 @@ PluginComponent {
                         }
 
                         StyledText {
-                            text: barProviderDelegate.modelData.provider === "codex" ? (barProviderDelegate.modelData.accountLabel ? root.sourceName(barProviderDelegate.modelData).replace(/^Codex · /, "") : "Codex") : barProviderDelegate.modelData.origin === "cliproxyapi" ? root.sourceName(barProviderDelegate.modelData) : barProviderDelegate.modelData.provider === "opencode-zen" ? "Zen" : barProviderDelegate.modelData.provider === "opencode-go" ? "Go" : root.formatProviderName(barProviderDelegate.modelData.provider)
+                            text: barProviderDelegate.modelData.provider === "codex-aggregate" ? "Codex" : barProviderDelegate.modelData.provider === "codex" ? (barProviderDelegate.modelData.accountLabel ? root.sourceName(barProviderDelegate.modelData).replace(/^Codex · /, "") : "Codex") : barProviderDelegate.modelData.origin === "cliproxyapi" ? root.sourceName(barProviderDelegate.modelData) : barProviderDelegate.modelData.provider === "opencode-zen" ? "Zen" : barProviderDelegate.modelData.provider === "opencode-go" ? "Go" : root.formatProviderName(barProviderDelegate.modelData.provider)
                             visible: root.showBarLabels
                             font.pixelSize: Theme.fontSizeSmall
                             font.weight: Font.Medium
@@ -1649,7 +1735,9 @@ PluginComponent {
                         }
 
                         StyledText {
+                            objectName: barProviderDelegate.modelData.provider === "codex-aggregate" ? "codexAggregatePill" : ""
                             text: {
+                                if (barProviderDelegate.modelData.provider === "codex-aggregate") return root.codexAggregateText();
                                 var window = root.sourceUsageWindow(barProviderDelegate.modelData);
                                 return window ? Math.round(root.displayPercent(window)) + "%" : root.barProviderText(barProviderDelegate.modelData);
                             }
@@ -1726,6 +1814,7 @@ PluginComponent {
                 StyledText {
                         visible: root.barSources.length > 0
                     text: {
+                        if (root.codexAggregateEnabled && root.displayedBarProviders.some(function (item) { return item.provider === "codex-aggregate"; })) return root.codexAggregateText();
                         var provider = root.barHighestProvider;
                         if (!provider)
                             provider = root.barProviders.find(function (p) { return p && p.provider === "opencode-zen" && p.usage; }) || null;
@@ -1736,6 +1825,7 @@ PluginComponent {
                     }
                     font.pixelSize: Theme.fontSizeSmall
                     font.weight: Font.Medium
+                    objectName: root.codexAggregateEnabled && root.displayedBarProviders.some(function (item) { return item.provider === "codex-aggregate"; }) ? "codexAggregatePill" : ""
                     color: root.barHighestProvider && root.sourceUsageWindow(root.barHighestProvider) ? root.getUsageColor(root.sourceUsageWindow(root.barHighestProvider).usedPercent) : Theme.surfaceText
                     anchors.horizontalCenter: parent.horizontalCenter
                 }
@@ -2104,6 +2194,17 @@ PluginComponent {
 
                             DCommonWidgets.DToggle {
                                 width: parent.width
+                                objectName: "codexAggregateToggle"
+                                checked: root.codexAggregateEnabled
+                                text: "Aggregate Codex bar item"
+                                description: "Replace Codex bar pins with ready, exhausted, stale, and unknown counts. Does not switch accounts."
+                                descriptionColor: Theme.surfaceVariantText
+                                Accessible.name: "Aggregate Codex bar item"
+                                onToggled: value => root.setCodexAggregateEnabled(value)
+                            }
+
+                            DCommonWidgets.DToggle {
+                                width: parent.width
                                 checked: root.localStatsEnabled
                                 text: "Local OpenCode stats"
                                 description: "Show today's token and session totals"
@@ -2157,7 +2258,7 @@ PluginComponent {
 
                     Row {
                         id: providerTabs
-                        visible: !contentWrapper.preferencesExpanded
+                        visible: !contentWrapper.preferencesExpanded && !root.zaiExpanded
                         width: parent.width
                         spacing: Theme.spacingXS
 
@@ -2181,6 +2282,7 @@ PluginComponent {
                                 Accessible.selected: isActive
                                 onClicked: {
                                     root.openRouterExpanded = false;
+                                    root.zaiExpanded = false;
                                     root.activeTab = tabDelegate.modelData.id;
                                     root.errorMessage = root.currentError();
                                     if (root.activeTab === "opencode" && root.localStatsEnabled)
@@ -2233,10 +2335,23 @@ PluginComponent {
                             Accessible.selected: root.openRouterExpanded
                             Accessible.name: "OpenRouter spending"
                             onClicked: {
+                                root.zaiExpanded = false;
                                 root.openRouterExpanded = !root.openRouterExpanded;
                                 if (root.openRouterExpanded && !root.openRouterUsage && !root.openRouterLoading && !root.openRouterStatus) root.fetchOpenRouter();
                             }
                             StyledText { id: openRouterTabLabel; anchors.centerIn: parent; text: "OpenRouter"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText }
+                        }
+                        StyledButton {
+                            objectName: "zaiToggle"
+                            width: zaiTabLabel.implicitWidth + Theme.spacingXS * 2
+                            height: Theme.buttonHeightXS
+                            color: root.zaiExpanded ? Theme.surfaceContainerHigh : "transparent"
+                            radius: Theme.cornerRadius
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selected: root.zaiExpanded
+                            Accessible.name: "Z.ai usage"
+                            onClicked: { root.openRouterExpanded = false; root.zaiExpanded = !root.zaiExpanded; }
+                            StyledText { id: zaiTabLabel; anchors.centerIn: parent; text: "Z.ai"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceText }
                         }
                     }
 
@@ -2246,7 +2361,7 @@ PluginComponent {
                         readonly property string family: root.activeTab === "openai" ? "codex" : "claude"
                         readonly property bool partialFailure: root.providerErrors[family] === "partial"
                         readonly property bool fullFailure: root.providerError(family) !== "" && !partialFailure
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.activeTab !== "opencode" && root.currentProviders().length > 0 && (partialFailure || fullFailure)
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.activeTab !== "opencode" && root.currentProviders().length > 0 && (partialFailure || fullFailure)
                         height: Math.max(partialMessage.implicitHeight, partialActions.implicitHeight) + Theme.spacingS * 2
                         radius: Theme.cornerRadius
                         color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.12)
@@ -2301,7 +2416,7 @@ PluginComponent {
                         id: emptyProviderErrors
                         width: parent.width
                         spacing: Theme.spacingXS
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.currentError() !== ""
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.currentError() !== ""
 
                         Repeater {
                             model: ["opencode-go", "opencode-zen", "codex", "claude"]
@@ -2355,7 +2470,7 @@ PluginComponent {
                     Column {
                         width: parent.width
                         spacing: Theme.spacingXXS
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.activeTab === "opencode" && root.localStatsEnabled
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.activeTab === "opencode" && root.localStatsEnabled
                             && (!!root.localStats || root.localStatsLoading || root.localStatsError !== "")
                         Component.onCompleted: {
                             if (root.activeTab === "opencode" && root.localStatsEnabled)
@@ -2418,7 +2533,7 @@ PluginComponent {
                         height: errCol.implicitHeight + Theme.spacingM * 2
                         radius: Theme.cornerRadius
                         color: Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.15)
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.currentError() !== "" && root.currentProviders().length === 0
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.currentError() !== "" && root.currentProviders().length === 0
                             && !(root.activeTab === "opencode" && (root.providerError("opencode-go") !== "" || root.providerError("opencode-zen") !== ""))
                             && !(root.activeTab === "openai" && root.providerError("codex") !== "")
                             && !(root.activeTab === "claude" && root.providerError("claude") !== "")
@@ -2449,7 +2564,7 @@ PluginComponent {
 
                     // Loading
                     StyledText {
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.isLoading && root.currentProviders().length === 0
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.isLoading && root.currentProviders().length === 0
                         text: "Fetching usage data..."
                         font.pixelSize: Theme.fontSizeMedium
                         color: Theme.surfaceVariantText
@@ -2491,13 +2606,27 @@ PluginComponent {
                                 }
                             }
                     }
+                    Loader {
+                        id: zaiPaneLoader
+                        objectName: "zaiPaneLoader"
+                        width: parent.width
+                        active: root.zaiExpanded || status === Loader.Ready
+                        source: Qt.resolvedUrl("ZaiPane.qml")
+                        visible: !contentWrapper.preferencesExpanded && root.zaiExpanded
+                        height: item ? item.implicitHeight : 0
+                        onLoaded: {
+                            item.objectName = "zaiPane";
+                            item.availableHeight = Qt.binding(function () { return Math.max(0, contentWrapper.popoutBodyBudget > 0 ? contentWrapper.popoutBodyBudget - providerTabs.height - Theme.spacingM * 2 : 420); });
+                            item.active = Qt.binding(function () { return zaiPaneLoader.visible; });
+                        }
+                    }
                     // Account cards share one bounded scroll area.
                     Column {
                         id: subscriptionsPanel
                         objectName: "subscriptionsPanel"
                         width: parent.width
                         spacing: Theme.spacingXS
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.activeTab === "openai"
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.activeTab === "openai"
                         StyledButton {
                             id: subscriptionsToggle
                             objectName: "subscriptionsToggle"
@@ -2586,13 +2715,20 @@ PluginComponent {
                     }
                     Row {
                         width: parent.width
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.activeTab === "openai" && accountCardsFlickable.accounts.length > 0
-                        StyledText { text: "Codex accounts"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceVariantText; anchors.verticalCenter: parent.verticalCenter; width: parent.width - compactToggle.width }
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.activeTab === "openai" && accountCardsFlickable.accounts.length > 0
+                        StyledText { text: "Codex accounts"; font.pixelSize: Theme.fontSizeSmall; font.weight: Font.Medium; color: Theme.surfaceVariantText; anchors.verticalCenter: parent.verticalCenter; width: Math.max(0, parent.width - compactToggle.width - codexSortButton.width - Theme.spacingXS * 2) }
                         DCommonWidgets.DButton {
                             id: compactToggle
                             objectName: "codexCompactToggle"
                             text: root.codexCompact ? "Show cards" : "Compact view"
                             onClicked: root.codexCompact = !root.codexCompact
+                        }
+                        DCommonWidgets.DButton {
+                            id: codexSortButton
+                            objectName: "codexAccountSort"
+                            visible: root.codexCompact
+                            text: root.codexAccountSort === "default" ? "Order: default" : root.codexAccountSort === "headroom" ? "Order: session headroom" : "Order: next reset"
+                            onClicked: root.codexAccountSort = root.codexAccountSort === "default" ? "headroom" : root.codexAccountSort === "headroom" ? "reset" : "default"
                         }
                     }
                     DCommonWidgets.DFlickable {
@@ -2600,7 +2736,7 @@ PluginComponent {
                         objectName: "codexCompactAccounts"
                         width: parent.width
                         readonly property var accounts: root.currentProviders()
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && root.activeTab === "openai" && root.codexCompact && accounts.length > 0 && !root.subscriptionsExpanded
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && root.activeTab === "openai" && root.codexCompact && accounts.length > 0 && !root.subscriptionsExpanded
                         height: visible ? Math.min(compactAccountsColumn.implicitHeight, 180, Math.max(0, contentWrapper.popoutBodyBudget > 0 ? contentWrapper.popoutBodyBudget - 120 : 180)) : 0
                         contentWidth: width
                         contentHeight: compactAccountsColumn.implicitHeight
@@ -2612,7 +2748,7 @@ PluginComponent {
                             width: compactAccountsFlickable.width
                             spacing: Theme.spacingXXS
                             Repeater {
-                                model: compactAccountsFlickable.accounts
+                                model: root.sortCompactAccounts(compactAccountsFlickable.accounts)
                                 Row {
                                     required property var modelData
                                     width: compactAccountsColumn.width
@@ -2649,7 +2785,7 @@ PluginComponent {
                             return Math.max(0, contentWrapper.popoutBodyBudget - reserved);
                         }
                         width: parent.width
-                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && accounts.length > 0 && !(root.activeTab === "openai" && (root.subscriptionsExpanded || root.codexCompact))
+                        visible: !contentWrapper.preferencesExpanded && !root.openRouterExpanded && !root.zaiExpanded && accounts.length > 0 && !(root.activeTab === "openai" && (root.subscriptionsExpanded || root.codexCompact))
                         height: Math.min(accountCardsColumn.implicitHeight, cardLimit, availableHeight)
                         contentWidth: width
                         contentHeight: accountCardsColumn.implicitHeight
@@ -2672,14 +2808,14 @@ PluginComponent {
                                     required property int index
                                     readonly property bool collapsed: contentWrapper.accountCollapsed(modelData)
 
-                            visible: !contentWrapper.preferencesExpanded
+                             visible: !contentWrapper.preferencesExpanded && !root.zaiExpanded
                             width: mainCol.width
                             height: providerCol.implicitHeight + Theme.spacingM * 2
                             radius: Theme.cornerRadius
                             color: Theme.surfaceContainerHigh
 
-                            Column {
-                                id: providerCol
+                                Column {
+                                    id: providerCol
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.top: parent.top
@@ -2844,6 +2980,40 @@ PluginComponent {
                                     id: bankedResetsSection
                                     width: parent.width
                                     spacing: Theme.spacingS
+
+                                    Row {
+                                        width: parent.width
+                                        spacing: Theme.spacingXS
+                                        visible: root.aliasEligible(providerCardDelegate.modelData) && !providerCardDelegate.collapsed
+                                        DCommonWidgets.DTextField {
+                                            id: accountAliasField
+                                            objectName: "codexAccountAliasField"
+                                            width: parent.width - aliasSaveButton.width - parent.spacing
+                                            controlHeight: Theme.buttonHeightXS
+                                            text: root.accountAlias(providerCardDelegate.modelData.sourceId)
+                                            labelText: "Local account name"
+                                            placeholderText: "Add a name"
+                                            Accessible.name: "Local name for this Codex account"
+                                        }
+                                        DCommonWidgets.DButton {
+                                            id: aliasSaveButton
+                                            objectName: "codexAccountAliasSave"
+                                            text: "Save"
+                                            onClicked: {
+                                                var ok = root.saveAccountAlias(providerCardDelegate.modelData.sourceId, accountAliasField.text);
+                                                root.accountAliasStatus = ok ? "" : "Use a short name without email, markup, or token-like text.";
+                                            }
+                                        }
+                                    }
+                                    StyledText {
+                                        objectName: "codexAccountAliasStatus"
+                                        width: parent.width
+                                        visible: root.accountAliasStatus !== ""
+                                        text: root.accountAliasStatus
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        color: Theme.warning
+                                        wrapMode: Text.WordWrap
+                                    }
                                     visible: !providerCardDelegate.collapsed && providerCardDelegate.modelData.provider === "codex"
 
                                     Column {
@@ -3099,7 +3269,7 @@ PluginComponent {
 
                     // No providers
                     StyledText {
-                        visible: !contentWrapper.preferencesExpanded && root.currentProviders().length === 0 && root.currentError() === "" && !root.isLoading
+                        visible: !contentWrapper.preferencesExpanded && !root.zaiExpanded && root.currentProviders().length === 0 && root.currentError() === "" && !root.isLoading
                         text: root.activeTab === "openai" ? "No Codex usage found. Run 'opentracker fetch codex' to configure." : root.activeTab === "claude" ? "No Claude usage found. Run 'opentracker fetch claude' to configure." : "No Opencode providers found. Run 'opentracker login opencode-go' to configure."
                         font.pixelSize: Theme.fontSizeMedium
                         color: Theme.surfaceVariantText
