@@ -63,11 +63,7 @@ test("fetch is bounded and on demand, clears old data before refresh and on erro
 
 test("the widget never receives a token and includes a local GitHub Copilot mark", () => {
   assert.match(source, /OPENTRACKER_COPILOT_TOKEN/);
-  assert.match(source, /source: Qt\.resolvedUrl\("icons\/copilot\.svg"\)/);
-  assert.match(source, /MultiEffect \{/);
-  assert.match(source, /maskEnabled: true/);
-  assert.match(source, /source: Rectangle \{[\s\S]*?color: Theme\.surfaceText/);
-  assert.match(source, /maskSource: Image \{[\s\S]*?icons\/copilot\.svg[\s\S]*?visible: false[\s\S]*?layer\.enabled: true/);
+  assert.doesNotMatch(source, /icons\/copilot\.svg|MultiEffect/);
   assert.doesNotMatch(source, /colorizationColor/);
   assert.match(icon, /<svg[\s\S]*<path/);
   assert.doesNotMatch(icon, /<script|(?:href|src)="https?:/i);
@@ -75,4 +71,9 @@ test("the widget never receives a token and includes a local GitHub Copilot mark
   assert.match(source, /property bool active/);
   assert.match(source, /property real availableHeight/);
   assert.match(source, /implicitHeight:/);
+});
+
+test("uses the shared account-card header and accessible icon refresh", () => {
+  assert.match(source, /radius: Theme\.cornerRadius[\s\S]*?color: Theme\.surfaceContainerHigh/);
+  assert.match(source, /DankActionButton[\s\S]*?tooltipText:[\s\S]*?Accessible\.name:/);
 });

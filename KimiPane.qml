@@ -1,6 +1,4 @@
 import QtQuick
-import QtQuick.Effects
-import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Common
@@ -11,6 +9,7 @@ Item {
     id: root
 
     property bool active: false
+    property Component providerMarkComponent: null
     property real availableHeight: 420
     property real implicitHeight: Math.min(contentColumn.implicitHeight + Theme.spacingM * 2, Math.max(0, availableHeight))
     property bool loading: false
@@ -153,6 +152,13 @@ Item {
         showScrollBar: true
         fadeEdges: true
 
+        Rectangle {
+            width: flickable.width
+            height: contentColumn.implicitHeight + Theme.spacingM * 2
+            radius: Theme.cornerRadius
+            color: Theme.surfaceContainerHigh
+        }
+
         Column {
             id: contentColumn
 
@@ -161,14 +167,26 @@ Item {
             width: flickable.width - Theme.spacingM * 2
             spacing: Theme.spacingS
 
-            Item {
+            Rectangle {
                 width: parent.width
-                height: refreshButton.implicitHeight
+                height: Math.max(header.implicitHeight, refreshButton.height)
+                color: "transparent"
 
                 Row {
+                    id: header
+
                     anchors.left: parent.left
+                    anchors.right: refreshButton.left
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.spacingS
+
+                    Loader {
+                        objectName: "providerHeaderLogo"
+                        sourceComponent: root.providerMarkComponent
+                        width: sourceComponent ? Theme.iconSizeSmall : 0
+                        height: Theme.iconSizeSmall
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
 
                     StyledText {
                         text: "Kimi Code"
@@ -178,59 +196,31 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
-                    MultiEffect {
-                        width: 20
-                        height: 20
-                        maskEnabled: true
+                    StyledText {
+                        id: experimentalLabel
+
+                        text: "Experimental"
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.surfaceVariantText
                         anchors.verticalCenter: parent.verticalCenter
-
-                        source: Rectangle {
-                            width: 20
-                            height: 20
-                            color: Theme.surfaceText
-                            layer.enabled: true
-                        }
-
-                        maskSource: Image {
-                            width: 20
-                            height: 20
-                            source: Qt.resolvedUrl("icons/kimi.svg")
-                            sourceSize.width: 20
-                            sourceSize.height: 20
-                            visible: false
-                            layer.enabled: true
-                        }
-
-                    }
-
-                    Rectangle {
-                        radius: height / 2
-                        width: experimentalLabel.implicitWidth + Theme.spacingS * 2
-                        height: experimentalLabel.implicitHeight + 4
-                        color: Theme.surfaceContainerHigh
-                        anchors.verticalCenter: parent.verticalCenter
-
-                        StyledText {
-                            id: experimentalLabel
-
-                            anchors.centerIn: parent
-                            text: "Experimental"
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.surfaceVariantText
-                        }
-
                     }
 
                 }
 
-                DCommonWidgets.DButton {
+                DankActionButton {
                     id: refreshButton
 
                     objectName: "kimiRefresh"
+                    iconName: loading ? "progress_activity" : "refresh"
+                    iconSize: Theme.iconSizeSmall
+                    buttonSize: Theme.buttonHeightXS
+                    iconColor: Theme.surfaceText
+                    backgroundColor: "transparent"
+                    tooltipText: loading ? "Refreshing Kimi usage" : "Refresh Kimi usage"
+                    Accessible.name: tooltipText
+                    enabled: !loading && !awaitingExit
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    text: loading ? "Loading…" : awaitingExit ? "Stopping…" : usage ? "Refresh" : "Retry"
-                    enabled: !loading && !awaitingExit
                     onClicked: root.refresh()
                 }
 
@@ -238,6 +228,7 @@ Item {
 
             StyledText {
                 objectName: "kimiSetupHint"
+                visible: !root.usage
                 width: parent.width
                 text: "Set OPENTRACKER_KIMI_ACCESS_TOKEN in your environment to use Kimi Code. This is separate from Moonshot API billing."
                 wrapMode: Text.WordWrap
@@ -282,7 +273,7 @@ Item {
                         width: parent.width
                         height: 5
                         radius: height / 2
-                        color: Theme.surfaceContainerHigh
+                        color: Theme.surfaceContainerHighest
 
                         Rectangle {
                             width: parent.width * Math.max(0, Math.min(100, modelData.usedPercent)) / 100

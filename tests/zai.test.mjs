@@ -99,15 +99,15 @@ test("displays only the reported usage and reset, and gives a safe login instruc
     assert.doesNotMatch(source, /windowMinutes >= 60|windowMinutes \+ "-minute"/);
     assert.match(source, /"--format", "normalized", "--include-source"/);
     assert.match(source, /Showing stale usage from/);
-    assert.match(source, /source: Qt\.resolvedUrl\("icons\/zai\.svg"\)/);
-    assert.match(source, /maskEnabled: true[\s\S]*?maskSource: zaiLogoMask/);
-    assert.match(source, /maskThresholdMin: 0[\s\S]*?maskSpreadAtMin: 0/);
+    assert.match(source, /radius: Theme\.cornerRadius[\s\S]*?color: Theme\.surfaceContainerHigh/);
+    assert.match(source, /DankActionButton[\s\S]*?tooltipText:[\s\S]*?Accessible\.name:/);
+    assert.doesNotMatch(source, /icons\/zai\.svg|MultiEffect/);
     assert.match(source, /color: Theme\.surfaceText/);
 });
 
 test("waits for the timed-out process to exit before allowing another fetch", () => {
-    assert.match(source, /if \(loading \|\| awaitingExit\)\s*return;/);
-    assert.match(source, /if \(timedOut \|\| awaitingExit\)\s*\{\s*timedOut = false;\s*awaitingExit = false;\s*return;/);
+    assert.match(source, /if \(loading \|\| awaitingExit\)\s*return\s*;/);
+    assert.match(source, /if \(timedOut \|\| awaitingExit\)\s*\{\s*timedOut = false;\s*awaitingExit = false;\s*return\s*;/);
     assert.match(source, /awaitingExit = true;[\s\S]*?fetchProcess\.signal\(9\)/);
 });
 

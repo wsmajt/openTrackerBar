@@ -4,7 +4,6 @@ import vm from "node:vm";
 import test from "node:test";
 
 const source = readFileSync(new URL("../KimiPane.qml", import.meta.url), "utf8");
-const icon = readFileSync(new URL("../icons/kimi.svg", import.meta.url), "utf8");
 
 function qmlFunction(name) {
     const start = source.indexOf(`function ${name}(`);
@@ -55,9 +54,10 @@ test("rejects guessed, duplicate, malformed, or non-experimental usage", () => {
     for (const data of cases) assert.throws(() => pane.normalize(data));
 });
 
-test("uses the separate Kimi key hint, bounded on-demand fetch, and no raw stderr", () => {
+test("uses the separate Kimi key hint only before data, bounded fetch, and no raw stderr", () => {
     assert.match(source, /OPENTRACKER_KIMI_ACCESS_TOKEN/);
-    assert.match(source, /Moonshot/);
+  assert.match(source, /Moonshot/);
+  assert.match(source, /objectName: "kimiSetupHint"\s*visible: !root\.usage/);
     assert.match(source, /command: \["opentracker", "fetch", "kimi"\]/);
     assert.match(source, /onActiveChanged:[\s\S]*?active && !attempted/);
     assert.match(source, /property int maxOutputChars: 65536/);
@@ -66,14 +66,9 @@ test("uses the separate Kimi key hint, bounded on-demand fetch, and no raw stder
     assert.match(source, /active: false/);
     assert.match(source, /property real availableHeight/);
     assert.match(source, /property real implicitHeight/);
-    assert.match(icon, /width="86" height="77" viewBox="0 0 86 77"/);
-    assert.match(icon, /<path[^>]+fill="white"/);
-    assert.match(source, /MultiEffect \{/);
-    assert.match(source, /maskEnabled: true/);
-    assert.match(source, /source: Rectangle \{[\s\S]*?color: Theme\.surfaceText/);
-    assert.match(source, /maskSource: Image \{[\s\S]*?icons\/kimi\.svg[\s\S]*?visible: false[\s\S]*?layer\.enabled: true/);
-    assert.doesNotMatch(source, /colorizationColor/);
-    assert.doesNotMatch(icon, /<script|(?:href|src)="https?:/i);
+  assert.match(source, /radius: Theme\.cornerRadius[\s\S]*?color: Theme\.surfaceContainerHigh/);
+  assert.match(source, /DankActionButton[\s\S]*?tooltipText:[\s\S]*?Accessible\.name:/);
+  assert.doesNotMatch(source, /icons\/kimi\.svg|MultiEffect/);
 });
 
 test("waits for timed-out processes to exit before allowing another fetch", () => {

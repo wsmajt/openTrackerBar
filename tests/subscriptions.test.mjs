@@ -61,5 +61,15 @@ test("timed-out process exits cannot complete a later query", () => {
     assert.equal(staleExit(false, false), false);
     assert.match(qml, /if \(root\.subscriptionsAwaitingExit\)[\s\S]*?return;/);
     assert.match(qml, /if \(staleExit\)[\s\S]*?root\.subscriptionsTimedOut = false;[\s\S]*?return;/);
-    assert.match(qml, /if \(procSubscriptions\.running\) subscriptionsWatchdog\.restart\(\)/);
+    assert.match(qml, /if \(procSubscriptions\.running\)\s+subscriptionsWatchdog\.restart\(\)/);
+});
+
+test("quota alert toggle is a compact accessible checked action", () => {
+    const alertAction = qml.slice(qml.indexOf('objectName: "accountAlertMute"'), qml.indexOf("\n                                    }", qml.indexOf('objectName: "accountAlertMute"')));
+    assert.match(alertAction, /iconName: root\.sourceAlertsMuted/);
+    assert.match(alertAction, /tooltipText:/);
+    assert.match(alertAction, /Accessible\.name: tooltipText \+ " for " \+ root\.sourceName/);
+    assert.match(alertAction, /Accessible\.checked: root\.sourceAlertsMuted/);
+    assert.match(alertAction, /onClicked: root\.setSourceAlertsMuted/);
+    assert.ok(alertAction);
 });

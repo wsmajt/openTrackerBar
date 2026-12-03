@@ -11,7 +11,7 @@ test("account cards collapse by stable source ID and use one bounded viewport", 
     assert.match(source, /readonly property real cardLimit:[\s\S]*?accountCardsColumn\.children\.filter/);
     assert.match(source, /return child\.isAccountCard === true && child\.height > 0/);
     assert.match(source, /var count = Math\.min\(3, cards\.length\)/);
-    assert.match(source, /if \(count > 1\) height \+= \(count - 1\) \* accountCardsColumn\.spacing/);
+    assert.match(source, /if \(count > 1\)\s+height \+= \(count - 1\) \* accountCardsColumn\.spacing/);
     assert.match(source, /readonly property bool isAccountCard: true/);
     assert.match(source, /height: Math\.min\(accountCardsColumn\.implicitHeight, cardLimit, availableHeight\)/);
     assert.match(source, /contentHeight: accountCardsColumn\.implicitHeight/);
@@ -27,6 +27,9 @@ test("Codex compact view summarizes reported windows and restores cards for deta
     assert.match(source, /objectName: "codexCompactToggle"/);
     assert.match(source, /objectName: "codexCompactAccounts"/);
     assert.match(source, /objectName: "codexAccountDetails"/);
+    assert.match(source, /DankActionButton \{\s+id: codexSortButton[\s\S]*?iconName: "sort"[\s\S]*?buttonSize: Theme\.buttonHeightXS[\s\S]*?tooltipText: "Sort accounts: "[\s\S]*?onClicked: root\.setCodexAccountSort/);
+    assert.match(source, /id: accountToolbarActions[\s\S]*?id: codexSortButton[\s\S]*?id: compactToggle[\s\S]*?id: accountFiltersToggle/);
+    assert.match(source, /id: compactAccountRows[\s\S]*?text: root\.sourceName\(modelData\)[\s\S]*?root\.providerUsageWindows\("codex", modelData && modelData\.usage\)[\s\S]*?text: "Resets " \+ root\.formatTimeUntil/);
     assert.match(source, /function compactAccountSummary\(item\)[\s\S]*?root\.providerUsageWindows\("codex"/);
     assert.match(source, /tooltipText: root\.codexCompact \? "Show account cards" : "Use compact account list"/);
     assert.match(source, /Accessible\.checkable: true/);
@@ -159,17 +162,23 @@ test("OpenRouter fetch is on demand and validates reported USD amounts and limit
     assert.match(source, /!root\.standaloneViewActive && root\.currentError\(\)/);
     assert.match(source, /!root\.standaloneViewActive && root\.activeTab === "openai"/);
     assert.match(source, /visible: !contentWrapper\.preferencesExpanded && root\.openRouterExpanded && !root\.zaiExpanded && !root\.deepSeekExpanded/);
+    const openRouterPanel = source.slice(source.indexOf("id: openRouterFlickable"), source.indexOf("id: zaiPaneLoader"));
+    assert.match(openRouterPanel, /id: openRouterFlickable[\s\S]*?showScrollBar: contentHeight > height/);
+    assert.match(openRouterPanel, /id: openRouterRefresh[\s\S]*?tooltipText: root\.openRouterLoading \? "Refreshing OpenRouter usage" : "Refresh OpenRouter usage"/);
+    assert.match(openRouterPanel, /color: Theme\.surfaceContainerHigh/);
+    assert.match(openRouterPanel, /text: modelData\.label[\s\S]*?horizontalAlignment: Text\.AlignRight/);
+    assert.match(openRouterPanel, /text: "Limit resets " \+ modelData\.limitReset[\s\S]*?root\.openRouterObservedAt/);
     assert.match(source, /id: zaiPaneLoader[\s\S]*?source: Qt\.resolvedUrl\("ZaiPane\.qml"\)[\s\S]*?item\.objectName = "zaiPane"/);
-    assert.match(source, /item\.active = Qt\.binding\(function \(\) \{ return zaiPaneLoader\.visible; \}\)/);
+    assert.match(source, /item\.active = Qt\.binding\(function \(\) \{\s*return zaiPaneLoader\.visible;\s*\}\)/);
 });
 
 test("provider logo resolver assigns the OpenRouter brand asset", () => {
-    assert.match(functionSource("providerLogoPath"), /provider === "openrouter"\) return "icons\/openrouter\.svg"/);
+    assert.match(functionSource("providerLogoPath"), /provider === "openrouter"\)\s+return isLight \? "icons\/openrouter-dark\.svg" : "icons\/openrouter-light\.svg"/);
     assert.match(readFileSync(new URL("../icons/openrouter.svg", import.meta.url), "utf8"), /<svg[\s\S]*<path/);
 });
 
 test("provider logo resolver assigns Z.ai and both standalone tabs show their brand marks", () => {
-    assert.match(functionSource("providerLogoPath"), /provider === "zai"\) return "icons\/zai\.svg"/);
+    assert.match(functionSource("providerLogoPath"), /provider === "zai"\)\s+return isLight \? "icons\/zai-dark\.svg" : "icons\/zai-light\.svg"/);
     assert.match(readFileSync(new URL("../icons/zai.svg", import.meta.url), "utf8"), /<svg[\s\S]*<path/);
     assert.match(source, /iconSource: root\.providerLogoPath\("zai"\)/);
     assert.match(source, /iconSource: root\.providerLogoPath\("openrouter"\)/);
@@ -180,9 +189,10 @@ test("provider tab assets use the same theme tint and horizontal overflow contro
     assert.match(tabs, /WheelHandler \{[\s\S]*?providerTabs\.contentX/);
     assert.match(tabs, /providerTabs\.ensureTabVisible\(tabDelegate\)/);
     assert.match(tabs, /providerTabs\.ensureTabVisible\(extraViewTabDelegate\)/);
-    assert.match(source, /component ProviderMark: Item[\s\S]*?maskEnabled: true[\s\S]*?maskSource: markMask/);
-    assert.match(source, /maskThresholdMin: 0\s+maskSpreadAtMin: 0/);
-    assert.doesNotMatch(source, /maskThresholdMin:\s*0\.01|maskSpreadAtMin:\s*1/);
+    const mark = source.slice(source.indexOf("component ProviderMark:"), source.indexOf("readonly property bool standaloneViewActive"));
+    assert.match(mark, /providerLogoSvg\(providerMark\.svgText, Theme\.surfaceText\.toString\(\), Theme\.surfaceVariantText\.toString\(\)\)/);
+    assert.match(mark, /data:image\/svg\+xml/);
+    assert.doesNotMatch(mark, /MultiEffect|maskSource/);
     assert.match(tabs, /ProviderMark \{[\s\S]*?iconSource: root\.providerLogoPath\("deepseek"\)/);
     assert.match(source, /function setScrollFraction\(fraction\)[\s\S]*?Math\.max\(0, Math\.min\(1, fraction\)\)/);
     assert.match(source, /onContentXChanged:[\s\S]*?contentX > maximum/);
@@ -201,8 +211,8 @@ test("standalone provider panes are dynamic, cached while hidden, and selectors 
     assert.match(source, /id: deepSeekPaneLoader[\s\S]*?source: Qt\.resolvedUrl\("DeepSeekPane\.qml"\)/);
     assert.match(source, /active: root\.deepSeekExpanded \|\| status === Loader\.Ready/);
     assert.match(source, /item\.objectName = "deepSeekPane"/);
-    assert.match(source, /item\.availableHeight = Qt\.binding\(function \(\) \{ return contentWrapper\.paneAvailableHeight\(deepSeekPaneLoader\); \}\)/);
-    assert.match(source, /item\.active = Qt\.binding\(function \(\) \{ return deepSeekPaneLoader\.visible; \}\)/);
+    assert.match(source, /item\.availableHeight = Qt\.binding\(function \(\) \{\s*return contentWrapper\.paneAvailableHeight\(deepSeekPaneLoader\);\s*\}\)/);
+    assert.match(source, /item\.active = Qt\.binding\(function \(\) \{\s*return deepSeekPaneLoader\.visible;\s*\}\)/);
     assert.match(source, /visible: !contentWrapper\.preferencesExpanded && root\.deepSeekExpanded/);
     assert.match(source, /visible: !contentWrapper\.preferencesExpanded && root\.zaiExpanded/);
 });

@@ -4,7 +4,6 @@ import vm from "node:vm";
 import test from "node:test";
 
 const source = readFileSync(new URL("../DeepSeekPane.qml", import.meta.url), "utf8");
-const icon = readFileSync(new URL("../icons/deepseek.svg", import.meta.url), "utf8");
 function qmlFunction(name) {
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `missing ${name}`);
@@ -90,14 +89,13 @@ test("timeout and output-limit stops clear all retained readings immediately", (
     assert.equal(state.awaitingExit, true);
   }
 });
-test("has logo and safe setup hint, bounds output and rejects stale exits", () => {
-  assert.match(icon, /aria-label="DeepSeek"/); assert.doesNotMatch(icon, /<script|(?:href|src)="https?:/i);
+test("keeps standalone panel logo-free and bounds output", () => {
   assert.match(source, /opentracker login deepseek/);
   assert.match(source, /"--format", "normalized", "--include-source"/);
   assert.match(source, /Showing stale balance from/);
-  assert.match(source, /maskEnabled: true[\s\S]*?maskSource: deepSeekLogoMask/);
-  assert.match(source, /maskThresholdMin: 0[\s\S]*?maskSpreadAtMin: 0/);
-  assert.match(source, /color: Theme\.surfaceText/);
+  assert.match(source, /radius: Theme\.cornerRadius[\s\S]*?color: Theme\.surfaceContainerHigh/);
+  assert.match(source, /DankActionButton[\s\S]*?tooltipText:[\s\S]*?Accessible\.name:/);
+  assert.doesNotMatch(source, /icons\/deepseek\.svg|MultiEffect/);
   assert.match(source, /maxOutputChars: 65536/); assert.match(source, /maxErrorChars: 4096/);
   assert.match(source, /if \(loading \|\| awaitingExit\)\s+return/);
   assert.match(source, /if \(timedOut \|\| awaitingExit\)\s*\{\s*timedOut = false;\s*awaitingExit = false;\s*return/);

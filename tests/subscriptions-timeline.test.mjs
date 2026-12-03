@@ -13,10 +13,10 @@ test("runs the unified read-only subscriptions command", () => {
 });
 
 test("accepts only safe provider rows and sorts by reported period end", () => {
-    assert.match(source, /row\.provider !== "codex" && row\.provider !== "opencode-go"[\s\S]*?return;/);
+    assert.match(source, /row\.provider !== "codex" && row\.provider !== "opencode-go"[\s\S]*?return\s*;/);
     assert.match(source, /typeof row\.activeUntil !== "string"[\s\S]*?row\.source !== "live" && row\.source !== "token"/);
-    assert.match(source, /provider: row\.provider/);
-    assert.match(source, /result\.sort\(function \(a, b\) \{\s*return Date\.parse\(a\.activeUntil\) - Date\.parse\(b\.activeUntil\);\s*\}\)/);
+    assert.match(source, /["']provider["']:\s*row\.provider/);
+    assert.match(source, /result\.sort\(function\s*\(a, b\)\s*\{\s*return Date\.parse\(a\.activeUntil\) - Date\.parse\(b\.activeUntil\);\s*\}\)/);
     assert.doesNotMatch(source, /accountId|accountEmail|authIndex|billingPeriod|next payment|next-payment|payment date/i);
     assert.match(source, /"Period ends " \+ root\.dateLabel\(modelData\)/);
 });
@@ -48,6 +48,21 @@ test("total failures keep older rows and mark them not current", () => {
 test("renders neutral headings and offers provider and renewal filters", () => {
     assert.match(source, /text: "Subscriptions"/);
     assert.match(source, /providerLabel\(modelData\.provider\) \+ " " \+ \(index \+ 1\)/);
-    assert.match(source, /key: "codex",\s*label: "Codex"[\s\S]*key: "opencode-go",\s*label: "OpenCode Go"/);
-    assert.match(source, /key: "renewing"[\s\S]*key: "ending"[\s\S]*key: "unknown"/);
+    assert.match(source, /"label": "All providers"[\s\S]*?"label": "Codex"[\s\S]*?"label": "OpenCode Go"/);
+    assert.match(source, /"label": "All"[\s\S]*?"label": "Renewing"[\s\S]*?"label": "Ending"[\s\S]*?"label": "Unknown"/);
+});
+
+test("uses compact themed filter chips and an accessible icon refresh action", () => {
+    assert.equal((source.match(/delegate: StyledButton/g) || []).length, 2);
+    assert.equal((source.match(/color: root\.(?:filter|providerFilter) === modelData\.key \? Theme\.surfaceContainerHigh : "transparent"/g) || []).length, 2);
+    assert.match(source, /height: Theme\.buttonHeightXS/);
+    assert.match(source, /iconName: "refresh"[\s\S]*?tooltipText:[\s\S]*?Accessible\.name: tooltipText/);
+    assert.doesNotMatch(source, /text: \(root\.(?:filter|providerFilter) === modelData\.key \? "• "/);
+});
+
+test("keeps subscription filters tucked under a header toggle beside refresh", () => {
+    assert.match(source, /property bool filtersExpanded: false/);
+    assert.match(source, /id: filterButton[\s\S]*?anchors\.right: refreshButton\.left[\s\S]*?iconName: "filter_list"[\s\S]*?Accessible\.name: tooltipText[\s\S]*?onClicked: root\.filtersExpanded = !root\.filtersExpanded/);
+    assert.equal((source.match(/visible: root\.filtersExpanded/g) || []).length, 2);
+    assert.match(source, /iconColor: root\.filtersExpanded \|\| root\.filter !== "all" \|\| root\.providerFilter !== "all" \? Theme\.primary : Theme\.surfaceVariantText/);
 });

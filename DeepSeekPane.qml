@@ -1,6 +1,4 @@
 import QtQuick
-import QtQuick.Effects
-import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Common
@@ -11,6 +9,7 @@ Item {
     id: root
 
     property bool active: false
+    property Component providerMarkComponent: null
     property real availableHeight: 420
     property bool loading: false
     property var usage: null
@@ -71,25 +70,52 @@ Item {
     function normalizeReport(report) {
         if (!report || report.schemaVersion !== 1 || !Array.isArray(report.observations) || !Array.isArray(report.errors))
             throw new Error("Invalid normalized report");
-        var observation = report.observations.find(function(entry) { return entry && entry.provider === "deepseek"; });
+
+        var observation = report.observations.find(function(entry) {
+            return entry && entry.provider === "deepseek";
+        });
         if (!observation || (observation.sourceId !== null && (typeof observation.sourceId !== "string" || !/^v1-[0-9a-f]{64}$/.test(observation.sourceId))) || typeof observation.observedAt !== "string" || !Number.isFinite(Date.parse(observation.observedAt)))
             throw new Error("Invalid snapshot metadata");
-        var balancesByCurrency = {};
+
+        var balancesByCurrency = {
+        };
         (observation.amounts || []).forEach(function(amount) {
-            if (!amount || amount.kind !== "balance" || (amount.currency !== "USD" && amount.currency !== "CNY") || typeof amount.value !== "string" || !/^-?\d+(?:\.\d+)?$/.test(amount.value)) return;
-            var balance = balancesByCurrency[amount.currency] || { currency: amount.currency };
-            if (amount.period === undefined || amount.period === "") balance.total = amount.value;
-            else if (amount.period === "granted") balance.granted = amount.value;
-            else if (amount.period === "topped_up") balance.toppedUp = amount.value;
+            if (!amount || amount.kind !== "balance" || (amount.currency !== "USD" && amount.currency !== "CNY") || typeof amount.value !== "string" || !/^-?\d+(?:\.\d+)?$/.test(amount.value))
+                return ;
+
+            var balance = balancesByCurrency[amount.currency] || {
+                "currency": amount.currency
+            };
+            if (amount.period === undefined || amount.period === "")
+                balance.total = amount.value;
+            else if (amount.period === "granted")
+                balance.granted = amount.value;
+            else if (amount.period === "topped_up")
+                balance.toppedUp = amount.value;
             balancesByCurrency[amount.currency] = balance;
         });
-        var balances = ["USD", "CNY"].map(function(currency) { return balancesByCurrency[currency]; }).filter(function(balance) { return !!balance && balance.total !== undefined; });
-        return { usage: { available: observation.billing && typeof observation.billing.available === "boolean" ? observation.billing.available : undefined, balances: balances }, sourceId: observation.sourceId || "", observedAt: observation.observedAt };
+        var balances = ["USD", "CNY"].map(function(currency) {
+            return balancesByCurrency[currency];
+        }).filter(function(balance) {
+            return !!balance && balance.total !== undefined;
+        });
+        return {
+            "usage": {
+                "available": observation.billing && typeof observation.billing.available === "boolean" ? observation.billing.available : undefined,
+                "balances": balances
+            },
+            "sourceId": observation.sourceId || "",
+            "observedAt": observation.observedAt
+        };
     }
 
     function matchingFailureSource(report) {
-        if (!report || !Array.isArray(report.errors)) return "";
-        var failure = report.errors.find(function(entry) { return entry && entry.provider === "deepseek"; });
+        if (!report || !Array.isArray(report.errors))
+            return "";
+
+        var failure = report.errors.find(function(entry) {
+            return entry && entry.provider === "deepseek";
+        });
         return failure && typeof failure.sourceId === "string" && /^v1-[0-9a-f]{64}$/.test(failure.sourceId) ? failure.sourceId : "";
     }
 
@@ -161,16 +187,27 @@ Item {
         if (exitCode !== 0) {
             var output = String(errorBuffer || "").toLowerCase();
             var message = "Could not load DeepSeek balance. Check your API key and try again.";
-            if (!processStarted) message = "OpenTracker CLI could not start. Install or update it, then try again.";
-            else if (/unknown command|unknown subcommand|unknown provider/.test(output)) message = "DeepSeek needs a newer OpenTracker CLI. Update it, then retry.";
-            else if (/keyring.*locked|locked.*keyring|keychain.*locked/.test(output)) message = "Your system keyring is locked. Unlock it, then retry.";
-            else if (/permission denied|access denied|unauthorized|forbidden|\b401\b|\b403\b/.test(output)) message = "DeepSeek rejected access. Check your API key and permissions.";
-            else if (/\b429\b|rate.?limit/.test(output)) message = "DeepSeek is rate-limiting requests. Wait a moment, then retry.";
-            else if (/\b5\d\d\b|server error|service unavailable/.test(output)) message = "DeepSeek is having a service problem. Try again later.";
-            else if (/timeout|timed out|network|connection|dns|resolve host/.test(output)) message = "Could not reach DeepSeek. Check your connection and retry.";
-            else if (/not configured|not logged in|no credentials/.test(output)) message = "DeepSeek is not configured. Run opentracker login deepseek, then retry.";
-            try { reportFailure(message, processStarted ? JSON.parse(outputBuffer) : null); }
-            catch (error) { fail(message); }
+            if (!processStarted)
+                message = "OpenTracker CLI could not start. Install or update it, then try again.";
+            else if (/unknown command|unknown subcommand|unknown provider/.test(output))
+                message = "DeepSeek needs a newer OpenTracker CLI. Update it, then retry.";
+            else if (/keyring.*locked|locked.*keyring|keychain.*locked/.test(output))
+                message = "Your system keyring is locked. Unlock it, then retry.";
+            else if (/permission denied|access denied|unauthorized|forbidden|\b401\b|\b403\b/.test(output))
+                message = "DeepSeek rejected access. Check your API key and permissions.";
+            else if (/\b429\b|rate.?limit/.test(output))
+                message = "DeepSeek is rate-limiting requests. Wait a moment, then retry.";
+            else if (/\b5\d\d\b|server error|service unavailable/.test(output))
+                message = "DeepSeek is having a service problem. Try again later.";
+            else if (/timeout|timed out|network|connection|dns|resolve host/.test(output))
+                message = "Could not reach DeepSeek. Check your connection and retry.";
+            else if (/not configured|not logged in|no credentials/.test(output))
+                message = "DeepSeek is not configured. Run opentracker login deepseek, then retry.";
+            try {
+                reportFailure(message, processStarted ? JSON.parse(outputBuffer) : null);
+            } catch (error) {
+                fail(message);
+            }
             return ;
         }
         try {
@@ -182,7 +219,10 @@ Item {
             status = "";
         } catch (error) {
             var report = null;
-            try { report = JSON.parse(outputBuffer); } catch (parseError) {}
+            try {
+                report = JSON.parse(outputBuffer);
+            } catch (parseError) {
+            }
             reportFailure("OpenTracker returned invalid DeepSeek balance data. Update it, then retry.", report);
         }
     }
@@ -215,6 +255,13 @@ Item {
         showScrollBar: true
         fadeEdges: true
 
+        Rectangle {
+            width: flickable.width
+            height: contentColumn.implicitHeight + Theme.spacingM * 2
+            radius: Theme.cornerRadius
+            color: Theme.surfaceContainerHigh
+        }
+
         Column {
             id: contentColumn
 
@@ -223,14 +270,26 @@ Item {
             width: flickable.width - Theme.spacingM * 2
             spacing: Theme.spacingS
 
-            Item {
+            Rectangle {
                 width: parent.width
-                height: refreshButton.implicitHeight
+                height: Math.max(header.implicitHeight, refreshButton.height)
+                color: "transparent"
 
                 Row {
+                    id: header
+
                     anchors.left: parent.left
+                    anchors.right: refreshButton.left
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.spacingS
+
+                    Loader {
+                        objectName: "providerHeaderLogo"
+                        sourceComponent: root.providerMarkComponent
+                        width: sourceComponent ? Theme.iconSizeSmall : 0
+                        height: Theme.iconSizeSmall
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
 
                     StyledText {
                         text: "DeepSeek"
@@ -240,46 +299,22 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
-                    Item {
-                        width: 20
-                        height: 20
-                        anchors.verticalCenter: parent.verticalCenter
-                        Image {
-                            id: deepSeekLogoMask
-                            anchors.fill: parent
-                            source: Qt.resolvedUrl("icons/deepseek.svg")
-                            sourceSize.width: width
-                            sourceSize.height: height
-                            fillMode: Image.PreserveAspectFit
-                            visible: false
-                        }
-                        Rectangle {
-                            id: deepSeekLogoColor
-                            width: 20
-                            height: 20
-                            color: Theme.surfaceText
-                            visible: false
-                        }
-                        MultiEffect {
-                            anchors.fill: parent
-                            source: deepSeekLogoColor
-                            maskEnabled: true
-                            maskSource: deepSeekLogoMask
-                            maskThresholdMin: 0
-                            maskSpreadAtMin: 0
-                        }
-                    }
-
                 }
 
-                DCommonWidgets.DButton {
+                DankActionButton {
                     id: refreshButton
 
                     objectName: "deepseekRefresh"
+                    iconName: loading ? "progress_activity" : "refresh"
+                    iconSize: Theme.iconSizeSmall
+                    buttonSize: Theme.buttonHeightXS
+                    iconColor: Theme.surfaceText
+                    backgroundColor: "transparent"
+                    tooltipText: loading ? "Refreshing DeepSeek balance" : "Refresh DeepSeek balance"
+                    Accessible.name: tooltipText
+                    enabled: !loading && !awaitingExit
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    text: loading ? "Loading…" : awaitingExit ? "Stopping…" : usage ? "Refresh" : "Retry"
-                    enabled: !loading && !awaitingExit
                     onClicked: root.refresh()
                 }
 

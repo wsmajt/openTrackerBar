@@ -1,6 +1,4 @@
 import QtQuick
-import QtQuick.Effects
-import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Common
@@ -11,6 +9,7 @@ Item {
     id: root
 
     property bool active: false
+    property Component providerMarkComponent: null
     property real availableHeight: 420
     property bool loading: false
     property var usage: null
@@ -159,6 +158,7 @@ Item {
     }
 
     DCommonWidgets.DFlickable {
+        id: flickable
         anchors.fill: parent
         contentWidth: width
         contentHeight: contentColumn.implicitHeight + Theme.spacingM * 2
@@ -166,22 +166,41 @@ Item {
         showScrollBar: true
         fadeEdges: true
 
+        Rectangle {
+            width: flickable.width
+            height: contentColumn.implicitHeight + Theme.spacingM * 2
+            radius: Theme.cornerRadius
+            color: Theme.surfaceContainerHigh
+        }
+
         Column {
             id: contentColumn
 
             x: Theme.spacingM
             y: Theme.spacingM
-            width: parent.width - Theme.spacingM * 2
+            width: flickable.width - Theme.spacingM * 2
             spacing: Theme.spacingS
 
-            Item {
+            Rectangle {
                 width: parent.width
-                height: refreshButton.implicitHeight
+                height: Math.max(header.implicitHeight, refreshButton.height)
+                color: "transparent"
 
                 Row {
+                    id: header
+
                     anchors.left: parent.left
+                    anchors.right: refreshButton.left
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.spacingS
+
+                    Loader {
+                        objectName: "providerHeaderLogo"
+                        sourceComponent: root.providerMarkComponent
+                        width: sourceComponent ? Theme.iconSizeSmall : 0
+                        height: Theme.iconSizeSmall
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
 
                     StyledText {
                         text: "Copilot"
@@ -191,104 +210,84 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
-                    MultiEffect {
-                        width: 20
-                        height: 20
-                        maskEnabled: true
-                        anchors.verticalCenter: parent.verticalCenter
-
-                        source: Rectangle {
-                            width: 20
-                            height: 20
-                            color: Theme.surfaceText
-                            layer.enabled: true
-                        }
-
-                        maskSource: Image {
-                            width: 20
-                            height: 20
-                            source: Qt.resolvedUrl("icons/copilot.svg")
-                            sourceSize.width: 20
-                            sourceSize.height: 20
-                            visible: false
-                            layer.enabled: true
-                        }
-
-                    }
-
                 }
 
-                DCommonWidgets.DButton {
+                DankActionButton {
                     id: refreshButton
 
                     objectName: "copilotRefresh"
+                    iconName: loading ? "progress_activity" : "refresh"
+                    iconSize: Theme.iconSizeSmall
+                    buttonSize: Theme.buttonHeightXS
+                    iconColor: Theme.surfaceText
+                    backgroundColor: "transparent"
+                    tooltipText: loading ? "Refreshing Copilot usage" : "Refresh Copilot usage"
+                    Accessible.name: tooltipText
+                    enabled: !loading && !awaitingExit
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    text: loading ? "Loading…" : awaitingExit ? "Stopping…" : usage ? "Refresh" : "Retry"
-                    enabled: !loading && !awaitingExit
                     onClicked: root.refresh()
                 }
-
             }
 
-            StyledText {
-                objectName: "copilotPeriod"
-                visible: !!root.usage
-                width: parent.width
-                text: root.usage ? "Usage for " + root.usage.timePeriod.year + "-" + String(root.usage.timePeriod.month).padStart(2, "0") : ""
-                font.pixelSize: Theme.fontSizeSmall
-                color: Theme.surfaceVariantText
-            }
+                StyledText {
+                    objectName: "copilotPeriod"
+                    visible: !!root.usage
+                    width: parent.width
+                    text: root.usage ? "Usage for " + root.usage.timePeriod.year + "-" + String(root.usage.timePeriod.month).padStart(2, "0") : ""
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.surfaceVariantText
+                }
 
-            StyledText {
-                objectName: "copilotEmpty"
-                visible: !!root.usage && root.usage.usageItems.length === 0
-                width: parent.width
-                text: "No Copilot usage was reported for this period."
-                wrapMode: Text.WordWrap
-                font.pixelSize: Theme.fontSizeSmall
-                color: Theme.surfaceVariantText
-            }
+                StyledText {
+                    objectName: "copilotEmpty"
+                    visible: !!root.usage && root.usage.usageItems.length === 0
+                    width: parent.width
+                    text: "No Copilot usage was reported for this period."
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.surfaceVariantText
+                }
 
-            Repeater {
-                model: root.usage ? root.usage.usageItems : []
+                Repeater {
+                    model: root.usage ? root.usage.usageItems : []
 
-                delegate: Column {
-                    required property var modelData
+                    delegate: Column {
+                        required property var modelData
 
-                    width: contentColumn.width
-                    spacing: 3
+                        width: contentColumn.width
+                        spacing: 3
 
-                    StyledText {
-                        width: parent.width
-                        text: modelData.product + " · " + modelData.sku
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.surfaceVariantText
-                        wrapMode: Text.WordWrap
-                    }
+                        StyledText {
+                            width: parent.width
+                            text: modelData.product + " · " + modelData.sku
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: Theme.surfaceVariantText
+                            wrapMode: Text.WordWrap
+                        }
 
-                    StyledText {
-                        objectName: "copilotUsageItem"
-                        width: parent.width
-                        text: modelData.model + " · " + root.quantityLabel(modelData.netQuantity, modelData.unitType)
-                        font.pixelSize: Theme.fontSizeMedium
-                        color: Theme.surfaceText
-                        wrapMode: Text.WordWrap
+                        StyledText {
+                            objectName: "copilotUsageItem"
+                            width: parent.width
+                            text: modelData.model + " · " + root.quantityLabel(modelData.netQuantity, modelData.unitType)
+                            font.pixelSize: Theme.fontSizeMedium
+                            color: Theme.surfaceText
+                            wrapMode: Text.WordWrap
+                        }
+
                     }
 
                 }
 
-            }
-
-            StyledText {
-                objectName: "copilotStatus"
-                visible: !!root.status
-                width: parent.width
-                text: root.status
-                wrapMode: Text.WordWrap
-                font.pixelSize: Theme.fontSizeSmall
-                color: root.loading ? Theme.surfaceVariantText : Theme.error
-            }
+                StyledText {
+                    objectName: "copilotStatus"
+                    visible: !!root.status
+                    width: parent.width
+                    text: root.status
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: root.loading ? Theme.surfaceVariantText : Theme.error
+                }
 
         }
 
