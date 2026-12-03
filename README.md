@@ -3,7 +3,7 @@
 <img width="579" height="694" alt="obraz" src="https://raw.githubusercontent.com/wsmajt/openTrackerBar/refs/heads/main/Screenshot.png" />
 
 
-[DankMaterialShell](https://github.com/DankMaterialShell/DankMaterialShell) plugin that tracks Opencode Go usage limits, Opencode Zen balance, and OpenAI Codex and Claude usage limits, plus OpenRouter key spending, via the [opentracker](https://github.com/wsmajt/opentracker) CLI.
+[DankMaterialShell](https://github.com/DankMaterialShell/DankMaterialShell) plugin that tracks Opencode Go usage limits, Opencode Zen balance, and OpenAI Codex and Claude usage limits, plus OpenRouter key spending and an experimental z.ai Global usage panel, via the [opentracker](https://github.com/wsmajt/opentracker) CLI.
 
 ## Requirements
 
@@ -42,7 +42,7 @@ opentracker fetch claude
 
 ## Usage
 
-Enable the `OpenTrackerBar` plugin in DankMaterialShell settings. Click the widget and switch between the Opencode, Codex, and Claude tabs, or open the OpenRouter spending panel from the tab row. The Opencode tab groups Go usage limits and the Zen pay-as-you-go balance.
+Enable the `OpenTrackerBar` plugin in DankMaterialShell settings. Click the widget and switch between the Opencode, Codex, and Claude tabs, or open the OpenRouter spending panel or the experimental Z.ai usage panel from the tab row. The Opencode tab groups Go usage limits and the Zen pay-as-you-go balance.
 
 - Zen shows a dollar balance, not a usage percentage. A zero balance is displayed as `$0.00`.
 - Automatic refresh uses the configured interval; manual refresh adds `--force`.
@@ -64,9 +64,13 @@ The CLI combines a local Codex account with a matching proxy account only when t
 
 Account identifiers are retained in local DMS plugin settings and alert state to keep pins and alert history associated with the correct account. Proxy accounts are identified by their CLIProxyAPI auth index, so seats that share an account ID keep separate pins and history. Pins saved by older widget versions that keyed Codex accounts by account ID no longer match; pin those accounts again if they disappear from the bar. When an email is available, the widget shows only a masked hint in account labels; it does not store the full email in settings or alert state. Proxy credentials and configuration remain managed by opentracker.
 
+Codex proxy account cards include a **Local account name** field with a **Save** button. It appears on expanded cards for Codex accounts exposed through CLIProxyAPI that have a stable auth index, and it stores a short private label in local DMS plugin settings, keyed by that auth index. The label is shown in place of the masked email label in the account's bar and popout names; it never leaves the widget and does not change anything in opentracker. Saving accepts only a plain short name: emails, token-like strings, and long opaque values are rejected, and each name must be unique across your Codex proxy accounts, ignoring case. Saving an empty field clears the label. A rejected save shows a short hint under the field and keeps the previous label.
+
 Each account card can be collapsed and expanded individually with the chevron button on the card, keeping a long account list readable. Collapse state is kept per account until the widget reloads; it is not saved as a preference. The popout caps the account list at the combined height of its first three account cards, and lower when the screen has less room; cards beyond that scroll.
 
 On the Codex tab, the account list header has a **Compact view** toggle. It replaces the cards with one line per account showing the account label, each reported window's remaining percentage, its reset time when known, and the account's last update time, marked stale when applicable. Each line carries a **Details** button that returns to the card view; the toggle then reads **Show cards**. The compact list scrolls within its own bounded area, and opening the Subscriptions disclosure hides it until it is closed. Like collapse state, the compact choice is not saved as a preference and resets when the widget reloads.
+
+While compact view is on, an **Order** button next to it cycles the compact list through three orders: **default** keeps the CLI's account order, **session headroom** puts accounts with the most remaining session capacity first, and **next reset** puts the account whose window resets soonest first. In the headroom and next-reset orders, accounts without the needed window and stale accounts sort last. The order choice is also session-only and resets when the widget reloads.
 
 Codex cards show available banked resets when opentracker reports them; an unknown count is not treated as zero. This information is read-only: the widget does not provide or execute a reset action.
 
@@ -80,6 +84,14 @@ In the popout preferences, choose whether email labels show a short prefix or th
 
 You can also hide all provider labels in the bar, leaving only icons and values. Cards and tooltips remain unchanged.
 
+### Aggregate Codex bar item
+
+In the popout preferences, **Aggregate Codex bar item** replaces your pinned Codex sources in the bar with one aggregate entry. It is off by default and does nothing unless at least one Codex source is pinned. The entry counts every Codex account in the current results, not only the pinned ones. It is display-only: it does not switch or rank accounts, and the Codex tab still shows each account individually.
+
+Each account is counted once, as ready, exhausted, stale, or unknown. An account is ready when both its primary and weekly windows are under 100% used, exhausted when either window reports 100% or more, stale when its data is older than two refresh intervals, and unknown when no update time or a required window is missing. Stale or incomplete data never counts as ready or exhausted.
+
+The bar entry shows `ready/total ready` and appends an unknown count when one is present. Hovering over it lists all four counts. Alerts, pins, and cards are unchanged.
+
 ### OpenRouter spending
 
 Next to the Opencode, Codex, and Claude tabs, an **OpenRouter** tab button opens an on-demand spending panel. It stays highlighted while open, the other tabs deselect, and picking any of them closes the panel. Opening the panel starts a fetch when it has no data and no status message yet; a **Refresh OpenRouter usage** button in the panel re-runs the fetch whenever one is not already running and reads `Loading…` while it runs. OpenRouter data is never requested during periodic quota refreshes, and it is not part of bar pinning or notifications.
@@ -89,6 +101,14 @@ It requires an `opentracker` build supporting `opentracker fetch openrouter` and
 The panel lists what OpenRouter reports for the current key, as dollar amounts: lifetime **Total usage**, **Daily**, **Weekly**, and **Monthly** spends, a **Limit** line and a separate amount **remaining**, each shown when reported, and **No spending cap** when the key is explicitly uncapped. A **Limit cadence** line appears when a reset cadence is reported, and a BYOK line states whether bring-your-own-key spending counts toward the limit. A reported zero is shown as `$0.00`; a missing line means OpenRouter did not report the value.
 
 Failures show inside the panel only, leaving quota data and periodic refreshes untouched: an unconfigured key says to run `opentracker login openrouter`, and a missing CLI, a CLI too old to know the command, a timeout, or output this view cannot read each show their own message.
+
+### Z.ai usage (experimental)
+
+Next to the **OpenRouter** button in the tab row, a **Z.ai** button opens an experimental z.ai Global usage panel. Like the OpenRouter panel, it is requested on demand and never during periodic quota refreshes: opening the panel starts a fetch when it has no data and no status message yet, and a **Refresh** button re-runs the fetch whenever one is not already running. The panel is marked **Experimental**.
+
+It requires an `opentracker` build supporting `opentracker fetch zai` and a z.ai Global API key configured through opentracker: save one with `opentracker login zai` or set `OPENTRACKER_ZAI_API_KEY`. The key is handled by opentracker, not by this plugin.
+
+The panel lists the plan level when z.ai reports one, and one row per reported window, **5-hour** and **Weekly**, with the used percentage, the reset time when z.ai supplies one, and a progress bar colored by usage. A reported zero is shown as `0% used`; missing windows and reset times are not invented. Failures show inside the panel only: an unconfigured key says to run `opentracker login zai`, and a missing CLI, a CLI too old to know the command, a timeout, or output this view cannot read each show their own message. The z.ai provider is experimental in opentracker itself; see the opentracker README for its limits.
 
 ### Display and notifications
 
@@ -112,10 +132,11 @@ Statistics are requested only when the summary is enabled and the Opencode tab i
 
 ```bash
 node --test tests/provider-logic.mjs
+node --test tests/zai.test.mjs
 tests/reset-credits-qml.sh
 ```
 
-These offline tests exercise the widget's JavaScript helpers with synthetic fixtures. The QML test requires Qt 6's `qmltestrunner` and checks reset-credit sequences in a real Qt delegate. Neither test runs opentracker or authenticates; they do not validate the rendered DMS interface.
+These offline tests exercise the plugin's JavaScript helpers with synthetic fixtures. The QML test requires Qt 6's `qmltestrunner` and checks reset-credit sequences in a real Qt delegate. None of these tests runs opentracker or authenticates; they do not validate the rendered DMS interface.
 
 ## Credits
 [zakstam](https://github.com/zakstam/dms-codexbar) - dms-codexbar
