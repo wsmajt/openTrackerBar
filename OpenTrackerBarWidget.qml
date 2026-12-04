@@ -894,7 +894,10 @@ PluginComponent {
         width: markSize
         height: markSize
         Image {
-            anchors.fill: parent
+            property bool isOpenCodeMark: providerMark.iconSource.indexOf("opencode-go-") !== -1
+            anchors.centerIn: parent
+            width: providerMark.width * (isOpenCodeMark ? 0.8 : 1.0)
+            height: providerMark.height * (isOpenCodeMark ? 0.8 : 1.0)
             source: root.providerLogoRenderSource(providerMark.iconSource, GraphicsInfo.api)
             sourceSize.width: providerMark.width
             sourceSize.height: providerMark.height

@@ -52,3 +52,13 @@ test("provider marks colorize white GPU sources and keep software fallback asset
     assert.match(opencode, /#CFCECD/);
     assert.match(opencode, /#211E1E/);
 });
+
+test("OpenCode marks render smaller inside the shared provider slot", () => {
+    const mark = widget.match(/component ProviderMark: Item \{[\s\S]*?\n    \}/)?.[0];
+    assert.ok(mark, "missing shared ProviderMark component");
+    assert.match(mark, /width: markSize\s+height: markSize/);
+    assert.match(mark, /anchors\.centerIn: parent/);
+    assert.match(mark, /providerMark\.iconSource\.indexOf\("opencode-go-"\) !== -1/);
+    assert.match(mark, /isOpenCodeMark \? 0\.8 : 1\.0/);
+    assert.equal((mark.match(/isOpenCodeMark \? 0\.8 : 1\.0/g) ?? []).length, 2);
+});
