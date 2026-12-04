@@ -1,14 +1,13 @@
 # OpenTrackerBar
 
-<img src="Screenshot.png" width="529" height="824" alt="OpenTrackerBar on DMS Shell with usage indicators in the bar and an open Codex panel showing session and weekly limits" />
+<img src="Screenshot.png" width="529" height="824" alt="OpenTrackerBar in a pre-rename DMS session, showing bar indicators and the Codex session and weekly limits" />
 
-
-[DankMaterialShell](https://github.com/DankMaterialShell/DankMaterialShell) plugin that tracks Opencode Go usage limits, Opencode Zen balance, and OpenAI Codex and Claude usage limits, plus OpenRouter key spending and an experimental z.ai Global usage panel, via the [opentracker](https://github.com/wsmajt/opentracker) CLI.
+OpenTrackerBar is a plugin for [Dux Modular Shell (DMS)](https://github.com/duxlabs-dev/dux-shell), formerly DankMaterialShell. It displays AI usage limits, balances, and spending reported by the [OpenTracker CLI](https://github.com/wsmajt/opentracker).
 
 ## Requirements
 
-- OpenTracker CLI `1.6.0` or newer: [source](https://github.com/wsmajt/opentracker) or [AUR](https://aur.archlinux.org/packages/opentracker-cli). Check the installed version with `opentracker version`.
-- The Antigravity tab in the upcoming OpenTrackerBar `1.6.1` release requires OpenTracker CLI `1.6.1` and a signed-in `agy` `1.5.22` or newer.
+- OpenTracker CLI `1.6.0` or newer: [Linux binaries](https://github.com/wsmajt/opentracker/releases), [source](https://github.com/wsmajt/opentracker), or [AUR](https://aur.archlinux.org/packages/opentracker-cli). Check the installed version with `opentracker version`.
+- The experimental Antigravity tab requires OpenTracker CLI `1.6.1` or newer and a signed-in `agy` `1.5.22` or newer.
 
 ## Install
 
@@ -16,9 +15,9 @@
 dms plugins install openTrackerBar
 ```
 
-Then add the widget to a DankBar in DMS settings.
+Alternatively, open **Settings → Plugins → Browse** in DMS and install OpenTrackerBar, or find it in the [Dux plugin directory](https://duxlabs.dev/plugins).
 
-Alternatively, find OpenTrackerBar by searching in DMS Settings → Plugins, or browse the [Dank plugins directory](https://duxlabs.dev/plugins).
+Then enable OpenTrackerBar in the plugin settings and add the widget to your bar.
 
 ## Setup
 
@@ -43,7 +42,7 @@ opentracker fetch claude
 
 ## Usage
 
-Enable `OpenTrackerBar` in DankMaterialShell settings. Click the widget and scroll the provider row horizontally. Cursor sits alongside Kimi. The fixed **⋯** menu on the right opens **History** and **Reminders** in the same panel. Select any provider to return to its usage view. The OpenCode tab groups Go quota and the Zen pay-as-you-go balance.
+Click the widget and scroll the provider row horizontally. Cursor sits alongside Kimi. The fixed **⋯** menu on the right opens **History** and **Reminders** in the same panel. Select any provider to return to its usage view. The OpenCode tab groups Go quota and the Zen pay-as-you-go balance.
 
 - Zen shows a dollar balance, not a usage percentage. A zero balance is displayed as `$0.00`.
 - Automatic refresh uses the configured interval; manual refresh adds `--force`.
