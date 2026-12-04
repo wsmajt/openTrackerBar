@@ -1,6 +1,6 @@
 # OpenTrackerBar
 
-<img width="579" height="694" alt="obraz" src="https://raw.githubusercontent.com/wsmajt/openTrackerBar/refs/heads/main/Screenshot.png" />
+<img src="Screenshot.png" width="529" height="824" alt="OpenTrackerBar on DMS Shell with usage indicators in the bar and an open Codex panel showing session and weekly limits" />
 
 
 [DankMaterialShell](https://github.com/DankMaterialShell/DankMaterialShell) plugin that tracks Opencode Go usage limits, Opencode Zen balance, and OpenAI Codex and Claude usage limits, plus OpenRouter key spending and an experimental z.ai Global usage panel, via the [opentracker](https://github.com/wsmajt/opentracker) CLI.
