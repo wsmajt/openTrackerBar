@@ -36,7 +36,7 @@ test("Cursor is grouped with provider tabs and utilities are outside the scrolle
     assert.deepEqual(ids.slice(-4), ["copilot", "kimi", "cursor", "antigravity"]);
     assert.ok(!ids.some(id => ["subscriptions", "history", "reminders"].includes(id)));
     const menu = widget.slice(widget.indexOf('objectName: "utilityMenu"'), widget.indexOf("function paneAvailableHeight"));
-    assert.deepEqual([...menu.matchAll(/"id":\s*"([a-z]+)"/g)].map(match => match[1]), ["subscriptions", "history", "reminders"]);
+    assert.deepEqual([...menu.matchAll(/"id":\s*"([a-z]+)"/g)].map(match => match[1]), ["history", "reminders"]);
 });
 
 test("Cursor usage accepts only reported monthly or plan windows and exact spend strings", () => {

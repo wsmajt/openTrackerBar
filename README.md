@@ -43,7 +43,7 @@ opentracker fetch claude
 
 ## Usage
 
-Enable `OpenTrackerBar` in DankMaterialShell settings. Click the widget and scroll the provider row horizontally. Cursor sits alongside Kimi. The fixed **⋯** menu on the right opens **Subscriptions**, **History**, and **Reminders** in the same panel. Select any provider to return to its usage view. The OpenCode tab groups Go quota and the Zen pay-as-you-go balance.
+Enable `OpenTrackerBar` in DankMaterialShell settings. Click the widget and scroll the provider row horizontally. Cursor sits alongside Kimi. The fixed **⋯** menu on the right opens **History** and **Reminders** in the same panel. Select any provider to return to its usage view. The OpenCode tab groups Go quota and the Zen pay-as-you-go balance.
 
 - Zen shows a dollar balance, not a usage percentage. A zero balance is displayed as `$0.00`.
 - Automatic refresh uses the configured interval; manual refresh adds `--force`.
@@ -77,9 +77,9 @@ Codex cards show available banked resets when opentracker reports them; an unkno
 
 Reported expiry dates are listed separately for each reset and highlighted red when five hours or less remain. A missing expiry is unknown; an explicit `null` means no expiry. Some providers may not return a complete list.
 
-The Codex tab also has a **Subscriptions** disclosure you can open on demand. It runs `opentracker subscriptions codex` and lists the subscription entries the command reports, one per ChatGPT workspace. It requires an `opentracker` build supporting the command and a configured CLIProxyAPI management key. The data is requested when you open the disclosure, not during periodic quota refreshes. Workspaces without a confirmed subscription date are not listed. A failed, timed-out, or unreadable read, including one from an installed CLI too old to know the command, shows an error inside the disclosure only; quota data and refreshes are untouched.
+Expanded Codex proxy cards show the subscription date when it can be matched to the card's ChatGPT workspace. Seats in the same workspace show the same subscription date, while their quota remains separate. Live data distinguishes planned renewal from the end of access without automatic renewal. A token-derived date or a missing renewal flag is shown only as the period end. If no date can be matched, the card omits it. Dates are not confirmed payment dates.
 
-Each entry shows a billing cadence such as monthly or annual when the service reports one. A live-confirmed renewal is shown as a planned renewal with its date; a live-confirmed non-renewal shows the access end date and states it does not auto-renew. With no renewal flag, only the period end date is confirmed, and renewal stays unconfirmed. The disclosure is read-only: it shows no exact next-payment dates and offers no renewal or payment actions.
+OpenCode Go shows the period end on its card when the installed CLI includes subscription metadata in the usage response. That does not require a separate request. Zen does not show a subscription date.
 
 In the popout preferences, choose whether email labels show a short prefix or the full domain, and select the masking character and its length. Domain mode reveals the email provider, but not the account's local part.
 
@@ -171,9 +171,7 @@ Open **Antigravity** after installing and signing in to Google's `agy` CLI (`1.5
 
 Run `agy usage --output-format json` to check the source report directly. OpenTracker excludes Antigravity from `fetch all`, skips the usage cache, and does not record its readings in local history. This integration is experimental and has been tested with fixtures, not a live account in this development environment.
 
-### Subscriptions, history and reminders
-
-**Subscriptions** lists the reported dates from `opentracker subscriptions all`, currently covering Codex through CLIProxyAPI and OpenCode Go. It lets you filter by provider and renewal status. It shows an access period or renewal status, not a confirmed card charge. Codex workspace subscription rows remain separate from per-seat limits.
+### History and reminders
 
 **History** shows the latest local measurements alongside the previous saved reading for the same source. Select **Record now** to explicitly collect a sample. The history covers up to 14 days; proxy sources without verified identity are excluded. Balance changes are not spending totals.
 

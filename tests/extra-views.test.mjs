@@ -14,7 +14,6 @@ test("auxiliary panes use exclusive selectors and retained dynamic loaders", () 
     for (const [view, file, objectName] of [
         ["copilot", "CopilotPane.qml", "copilotPane"],
         ["kimi", "KimiPane.qml", "kimiPane"],
-        ["subscriptions", "SubscriptionsPane.qml", "standaloneSubscriptionsPane"],
         ["history", "HistoryPane.qml", "historyPane"],
         ["reminders", "ReminderPane.qml", "reminderPane"]
     ]) {

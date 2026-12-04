@@ -106,7 +106,6 @@ PluginComponent {
     property real localStatsUpdatedAt: 0
     property bool localStatsAwaitingExit: false
     property bool localStatsStarted: false
-    property bool subscriptionsExpanded: false
     property bool codexCompact: pluginData && pluginData.codexCompact === true
     property string codexAccountSort: pluginData && ["default", "headroom", "reset"].indexOf(pluginData.codexAccountSort) !== -1 ? pluginData.codexAccountSort : "default"
     property string accountAttentionFilter: pluginData && ["all", "fresh", "exhausted", "stale", "unknown"].indexOf(pluginData.accountAttentionFilter) !== -1 ? pluginData.accountAttentionFilter : "all"
@@ -138,6 +137,7 @@ PluginComponent {
     property bool subscriptionsTimedOut: false
     property string subscriptionsStderr: ""
     property int subscriptionsTimeoutMs: 35000
+    property var codexRenewalsBySource: ({})
 
     // === Settings ===
     property int refreshIntervalMs: {
@@ -405,7 +405,7 @@ PluginComponent {
     function safeUsage(value) {
         var result = {};
         Object.keys(value || {}).forEach(function (key) {
-            if (key !== "accountEmail" && key !== "accountId" && key !== "authIndex" && key !== "resetTarget")
+            if (key !== "accountEmail" && key !== "accountId" && key !== "authIndex" && key !== "resetTarget" && key !== "subscription")
                 result[key] = value[key];
         });
         return result;
@@ -679,6 +679,7 @@ PluginComponent {
             return row && typeof row === "object" && !Array.isArray(row) && typeof row.accountId === "string" && typeof row.activeUntil === "string" && Number.isFinite(Date.parse(row.activeUntil)) && (row.source === "live" || row.source === "token");
         }).map(function (row) {
             return {
+                accountId: row.accountId,
                 plan: typeof row.plan === "string" ? row.plan : "",
                 activeUntil: row.activeUntil,
                 willRenew: typeof row.willRenew === "boolean" ? row.willRenew : null,
@@ -697,14 +698,29 @@ PluginComponent {
         return Qt.formatDateTime(new Date(value), "d MMM yyyy");
     }
 
-    function subscriptionTitle(row, index) {
-        var title = row.plan || "Codex subscription " + (index + 1);
-        if (!row.plan)
-            return title;
-        var matches = root.subscriptionsRows.filter(function (candidate) {
-            return candidate.plan === row.plan;
-        });
-        return matches.length > 1 ? title + " " + (index + 1) : title;
+    function safeSubscription(value) {
+        if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.activeUntil !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value.activeUntil) || !Number.isFinite(Date.parse(value.activeUntil)))
+            return null;
+        return {
+            activeUntil: value.activeUntil,
+            willRenew: typeof value.willRenew === "boolean" ? value.willRenew : null,
+            source: value.source === "live" ? "live" : "token"
+        };
+    }
+
+    function renewalDisclosure(item) {
+        if (!item || item.provider !== "codex")
+            return item && item.provider === "opencode-go" && item.usage ? root.safeSubscription(item.usage.subscription) : null;
+        var workspaceId = item.workspaceAccountId;
+        return typeof workspaceId === "string" && workspaceId ? root.codexRenewalsBySource[workspaceId] || null : null;
+    }
+
+    function renewalText(subscription) {
+        var safe = root.safeSubscription(subscription);
+        if (!safe)
+            return "";
+        var semantics = root.subscriptionSemantics(safe);
+        return semantics.dateLabel + ": " + root.subscriptionsDate(safe.activeUntil) + (semantics.renewalLabel ? " · " + semantics.renewalLabel : "");
     }
 
     function subscriptionExitIsStale(timedOut, awaitingExit) {
@@ -712,17 +728,13 @@ PluginComponent {
     }
 
     function openSubscriptions() {
-        root.subscriptionsExpanded = !root.subscriptionsExpanded;
-        if (!root.subscriptionsExpanded)
-            return;
         if (root.subscriptionsAwaitingExit) {
-            root.subscriptionsStatus = "Previous lookup is still stopping. Try again shortly.";
             return;
         }
         if (root.subscriptionsLoading || (root.subscriptionsSucceeded && Date.now() - root.subscriptionsUpdatedAt < 15 * 60 * 1000))
             return;
+        root.codexRenewalsBySource = ({});
         root.subscriptionsRows = [];
-        root.subscriptionsStatus = "Loading subscriptions…";
         root.subscriptionsBuffer = "";
         root.subscriptionsStderr = "";
         root.subscriptionsStarted = false;
@@ -739,7 +751,10 @@ PluginComponent {
     function subscriptionsFailure(message) {
         root.subscriptionsLoading = false;
         root.subscriptionsRows = [];
-        root.subscriptionsStatus = message;
+        root.codexRenewalsBySource = ({});
+        root.subscriptionsStatus = "";
+        root.subscriptionsBuffer = "";
+        root.subscriptionsStderr = "";
         root.subscriptionsUpdatedAt = 0;
         root.subscriptionsSucceeded = false;
         subscriptionsWatchdog.stop();
@@ -758,10 +773,26 @@ PluginComponent {
         try {
             var rows = root.normalizeSubscriptions(JSON.parse(root.subscriptionsBuffer));
             root.subscriptionsRows = rows;
+            var matches = ({});
+            root.openaiProviders.forEach(function (item) {
+                var accountId = item && typeof item.workspaceAccountId === "string" ? item.workspaceAccountId : "";
+                var found = accountId ? rows.filter(function (row) {
+                    return row.accountId === accountId;
+                }) : [];
+                if (found.length === 1)
+                    matches[accountId] = {
+                        activeUntil: found[0].activeUntil,
+                        willRenew: found[0].willRenew,
+                        source: found[0].source
+                    };
+            });
+            root.codexRenewalsBySource = matches;
             var partialWarning = /^Warning: some Codex subscription data is unavailable\./m.test(root.subscriptionsStderr);
             root.subscriptionsStatus = partialWarning ? "Some subscription data is unavailable." : rows.length ? "" : "No subscriptions found.";
             root.subscriptionsUpdatedAt = Date.now();
             root.subscriptionsSucceeded = true;
+            root.subscriptionsBuffer = "";
+            root.subscriptionsStderr = "";
         } catch (error) {
             root.subscriptionsFailure("OpenTracker returned subscription data this view cannot read. Update it, then try again.");
         }
@@ -957,7 +988,7 @@ PluginComponent {
     readonly property bool standaloneViewActive: root.openRouterExpanded || root.zaiExpanded || root.deepSeekExpanded || root.extraView !== ""
 
     function selectExtraView(view) {
-        if (["copilot", "kimi", "subscriptions", "reminders", "history", "cursor", "antigravity"].indexOf(view) === -1)
+        if (["copilot", "kimi", "reminders", "history", "cursor", "antigravity"].indexOf(view) === -1)
             return false;
         root.openRouterExpanded = false;
         root.zaiExpanded = false;
@@ -1575,10 +1606,13 @@ PluginComponent {
                 provider: kind,
                 sourceId: sourceId,
                 origin: origin,
-                usage: usage,
                 accountLabel: accountLabel,
                 sourceEmailParts: sourceEmailParts,
-                aliasEligible: aliasEligible
+                aliasEligible: aliasEligible,
+                workspaceAccountId: origin === "cliproxyapi" && target === "codex" && typeof item.usage.accountId === "string" ? item.usage.accountId : "",
+                usage: Object.assign({}, usage, {
+                    subscription: root.safeSubscription(item.usage && item.usage.subscription)
+                })
             });
         });
         var seen = ({});
@@ -2179,6 +2213,8 @@ PluginComponent {
             root.startFetch(provider, procClaude, force === true);
         else
             return false;
+        if (provider === "codex" && root.interactionActive)
+            root.openSubscriptions();
         return true;
     }
 
@@ -2590,6 +2626,8 @@ PluginComponent {
         target: root
         function onInteractionActiveChanged() {
             root.ensureLocalStats();
+            if (root.interactionActive && root.activeTab === "openai")
+                root.openSubscriptions();
         }
         function onActiveTabChanged() {
             root.ensureLocalStats();
@@ -2833,14 +2871,25 @@ PluginComponent {
                 property string copiedProvider: ""
                 property bool utilityMenuOpen: false
                 property var collapsedAccounts: ({})
-                onPreferencesExpandedChanged: if (preferencesExpanded) utilityMenuOpen = false
+                onPreferencesExpandedChanged: if (preferencesExpanded)
+                    utilityMenuOpen = false
                 Connections {
                     target: root
-                    function onActiveTabChanged() { contentWrapper.utilityMenuOpen = false; }
-                    function onExtraViewChanged() { contentWrapper.utilityMenuOpen = false; }
-                    function onOpenRouterExpandedChanged() { contentWrapper.utilityMenuOpen = false; }
-                    function onDeepSeekExpandedChanged() { contentWrapper.utilityMenuOpen = false; }
-                    function onZaiExpandedChanged() { contentWrapper.utilityMenuOpen = false; }
+                    function onActiveTabChanged() {
+                        contentWrapper.utilityMenuOpen = false;
+                    }
+                    function onExtraViewChanged() {
+                        contentWrapper.utilityMenuOpen = false;
+                    }
+                    function onOpenRouterExpandedChanged() {
+                        contentWrapper.utilityMenuOpen = false;
+                    }
+                    function onDeepSeekExpandedChanged() {
+                        contentWrapper.utilityMenuOpen = false;
+                    }
+                    function onZaiExpandedChanged() {
+                        contentWrapper.utilityMenuOpen = false;
+                    }
                 }
 
                 Rectangle {
@@ -2863,7 +2912,16 @@ PluginComponent {
                         spacing: Theme.spacingXXS
                         Repeater {
                             id: utilityViewRepeater
-                            model: [{"id":"subscriptions", "label":"Subscriptions"}, {"id":"history", "label":"History"}, {"id":"reminders", "label":"Reminders"}]
+                            model: [
+                                {
+                                    "id": "history",
+                                    "label": "History"
+                                },
+                                {
+                                    "id": "reminders",
+                                    "label": "Reminders"
+                                }
+                            ]
                             StyledButton {
                                 required property var modelData
                                 objectName: modelData.id + "ViewToggle"
@@ -3322,350 +3380,352 @@ PluginComponent {
                         width: parent.width
                         height: providerTabs.height + providerTabScrollIndicator.height
                         visible: !contentWrapper.preferencesExpanded
-                    Flickable {
-                        id: providerTabs
-                        visible: !contentWrapper.preferencesExpanded
-                        width: parent.width - utilityMenuToggle.width - Theme.spacingXS
-                        height: providerTabRow.implicitHeight + 4
-                        contentWidth: providerTabRow.implicitWidth
-                        contentHeight: height
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        flickableDirection: Flickable.HorizontalFlick
-                        onContentXChanged: {
-                            var maximum = Math.max(0, contentWidth - width);
-                            if (contentX < 0 || contentX > maximum)
-                                contentX = Math.max(0, Math.min(contentX, maximum));
-                        }
-                        onMovementEnded: contentX = Math.max(0, Math.min(contentX, Math.max(0, contentWidth - width)))
-                        maximumFlickVelocity: 1800
-
-                        function ensureTabVisible(item) {
-                            var left = item.x;
-                            var right = left + item.width;
-                            if (left < contentX)
-                                contentX = left;
-                            else if (right > contentX + width)
-                                contentX = right - width;
-                            contentX = Math.max(0, Math.min(contentX, Math.max(0, contentWidth - width)));
-                        }
-
-                        function setScrollFraction(fraction) {
-                            var maximum = Math.max(0, contentWidth - width);
-                            var boundedFraction = Math.max(0, Math.min(1, fraction));
-                            contentX = maximum * boundedFraction;
-                        }
-
-                        WheelHandler {
-                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                            onWheel: event => {
-                                var delta = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y;
-                                providerTabs.contentX = Math.max(0, Math.min(providerTabs.contentX - delta, providerTabs.contentWidth - providerTabs.width));
-                                event.accepted = true;
+                        Flickable {
+                            id: providerTabs
+                            visible: !contentWrapper.preferencesExpanded
+                            width: parent.width - utilityMenuToggle.width - Theme.spacingXS
+                            height: providerTabRow.implicitHeight + 4
+                            contentWidth: providerTabRow.implicitWidth
+                            contentHeight: height
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            flickableDirection: Flickable.HorizontalFlick
+                            onContentXChanged: {
+                                var maximum = Math.max(0, contentWidth - width);
+                                if (contentX < 0 || contentX > maximum)
+                                    contentX = Math.max(0, Math.min(contentX, maximum));
                             }
-                        }
+                            onMovementEnded: contentX = Math.max(0, Math.min(contentX, Math.max(0, contentWidth - width)))
+                            maximumFlickVelocity: 1800
 
-                        Row {
-                            id: providerTabRow
-                            spacing: Theme.spacingXS
+                            function ensureTabVisible(item) {
+                                var left = item.x;
+                                var right = left + item.width;
+                                if (left < contentX)
+                                    contentX = left;
+                                else if (right > contentX + width)
+                                    contentX = right - width;
+                                contentX = Math.max(0, Math.min(contentX, Math.max(0, contentWidth - width)));
+                            }
 
-                            Repeater {
-                                model: [
-                                    {
-                                        "id": "opencode",
-                                        "text": "Opencode",
-                                        "logo": "opencode-go"
-                                    },
-                                    {
-                                        "id": "openai",
-                                        "text": "Codex",
-                                        "logo": "codex"
-                                    },
-                                    {
-                                        "id": "claude",
-                                        "text": "Claude",
-                                        "logo": "claude"
+                            function setScrollFraction(fraction) {
+                                var maximum = Math.max(0, contentWidth - width);
+                                var boundedFraction = Math.max(0, Math.min(1, fraction));
+                                contentX = maximum * boundedFraction;
+                            }
+
+                            WheelHandler {
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                onWheel: event => {
+                                    var delta = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y;
+                                    providerTabs.contentX = Math.max(0, Math.min(providerTabs.contentX - delta, providerTabs.contentWidth - providerTabs.width));
+                                    event.accepted = true;
+                                }
+                            }
+
+                            Row {
+                                id: providerTabRow
+                                spacing: Theme.spacingXS
+
+                                Repeater {
+                                    model: [
+                                        {
+                                            "id": "opencode",
+                                            "text": "Opencode",
+                                            "logo": "opencode-go"
+                                        },
+                                        {
+                                            "id": "openai",
+                                            "text": "Codex",
+                                            "logo": "codex"
+                                        },
+                                        {
+                                            "id": "claude",
+                                            "text": "Claude",
+                                            "logo": "claude"
+                                        }
+                                    ]
+
+                                    StyledButton {
+                                        id: tabDelegate
+                                        required property var modelData
+                                        property bool isActive: !root.standaloneViewActive && root.activeTab === tabDelegate.modelData.id
+                                        height: Theme.buttonHeightXS
+                                        width: tabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
+                                        color: isActive ? Theme.surfaceContainerHigh : "transparent"
+                                        radius: Theme.cornerRadius
+                                        Accessible.role: Accessible.PageTab
+                                        Accessible.name: tabDelegate.modelData.text
+                                        Accessible.selected: isActive
+                                        onActiveFocusChanged: if (activeFocus)
+                                            providerTabs.ensureTabVisible(tabDelegate)
+                                        onIsActiveChanged: if (isActive)
+                                            providerTabs.ensureTabVisible(tabDelegate)
+                                        onClicked: {
+                                            root.openRouterExpanded = false;
+                                            root.zaiExpanded = false;
+                                            root.deepSeekExpanded = false;
+                                            root.extraView = "";
+                                            root.activeTab = tabDelegate.modelData.id;
+                                            root.errorMessage = root.currentError();
+                                            if (root.activeTab === "openai")
+                                                root.openSubscriptions();
+                                            if (root.activeTab === "opencode" && root.localStatsEnabled)
+                                                root.ensureLocalStats();
+                                        }
+
+                                        StateLayer {
+                                            control: parent
+                                            stateColor: Theme.surfaceText
+                                            transitionDuration: 150
+                                        }
+
+                                        Row {
+                                            anchors.centerIn: parent
+                                            spacing: Theme.spacingXS
+
+                                            ProviderMark {
+                                                iconSource: root.providerLogoPath(tabDelegate.modelData.logo)
+                                                markSize: Theme.iconSizeSmall
+                                                anchors.verticalCenter: parent.verticalCenter
+                                            }
+
+                                            StyledText {
+                                                id: tabLabel
+                                                text: tabDelegate.modelData.text
+                                                font.pixelSize: Theme.fontSizeSmall
+                                                font.weight: Font.Medium
+                                                color: Theme.surfaceText
+                                                anchors.verticalCenter: parent.verticalCenter
+                                            }
+                                        }
                                     }
-                                ]
-
+                                }
                                 StyledButton {
-                                    id: tabDelegate
-                                    required property var modelData
-                                    property bool isActive: !root.standaloneViewActive && root.activeTab === tabDelegate.modelData.id
+                                    id: openRouterTab
+                                    width: openRouterTabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
                                     height: Theme.buttonHeightXS
-                                    width: tabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
-                                    color: isActive ? Theme.surfaceContainerHigh : "transparent"
+                                    color: root.openRouterExpanded ? Theme.surfaceContainerHigh : "transparent"
+                                    radius: Theme.cornerRadius
+                                    objectName: "openRouterToggle"
+                                    Accessible.role: Accessible.PageTab
+                                    Accessible.selected: root.openRouterExpanded
+                                    onActiveFocusChanged: if (activeFocus)
+                                        providerTabs.ensureTabVisible(openRouterTab)
+                                    onColorChanged: if (root.openRouterExpanded)
+                                        providerTabs.ensureTabVisible(openRouterTab)
+                                    Accessible.name: "OpenRouter spending"
+                                    onClicked: root.selectLegacyView("openrouter")
+                                    ProviderMark {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: Theme.spacingXS
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        iconSource: root.providerLogoPath("openrouter")
+                                        markSize: Theme.iconSizeSmall
+                                    }
+                                    StyledText {
+                                        id: openRouterTabLabel
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: Theme.iconSizeSmall + Theme.spacingXS * 2
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "OpenRouter"
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        font.weight: Font.Medium
+                                        color: Theme.surfaceText
+                                    }
+                                }
+                                StyledButton {
+                                    id: zaiTab
+                                    objectName: "zaiToggle"
+                                    width: zaiTabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
+                                    height: Theme.buttonHeightXS
+                                    color: root.zaiExpanded ? Theme.surfaceContainerHigh : "transparent"
                                     radius: Theme.cornerRadius
                                     Accessible.role: Accessible.PageTab
-                                    Accessible.name: tabDelegate.modelData.text
-                                    Accessible.selected: isActive
+                                    Accessible.selected: root.zaiExpanded
                                     onActiveFocusChanged: if (activeFocus)
-                                        providerTabs.ensureTabVisible(tabDelegate)
-                                    onIsActiveChanged: if (isActive)
-                                        providerTabs.ensureTabVisible(tabDelegate)
-                                    onClicked: {
-                                        root.openRouterExpanded = false;
-                                        root.zaiExpanded = false;
-                                        root.deepSeekExpanded = false;
-                                        root.extraView = "";
-                                        root.activeTab = tabDelegate.modelData.id;
-                                        root.errorMessage = root.currentError();
-                                        if (root.activeTab === "opencode" && root.localStatsEnabled)
-                                            root.ensureLocalStats();
+                                        providerTabs.ensureTabVisible(zaiTab)
+                                    onColorChanged: if (root.zaiExpanded)
+                                        providerTabs.ensureTabVisible(zaiTab)
+                                    Accessible.name: "Z.ai usage"
+                                    onClicked: root.selectLegacyView("zai")
+                                    ProviderMark {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: Theme.spacingXS
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        iconSource: root.providerLogoPath("zai")
+                                        markSize: Theme.iconSizeSmall
                                     }
-
-                                    StateLayer {
-                                        control: parent
-                                        stateColor: Theme.surfaceText
-                                        transitionDuration: 150
-                                    }
-
-                                    Row {
-                                        anchors.centerIn: parent
-                                        spacing: Theme.spacingXS
-
-                                        ProviderMark {
-                                            iconSource: root.providerLogoPath(tabDelegate.modelData.logo)
-                                            markSize: Theme.iconSizeSmall
-                                            anchors.verticalCenter: parent.verticalCenter
-                                        }
-
-                                        StyledText {
-                                            id: tabLabel
-                                            text: tabDelegate.modelData.text
-                                            font.pixelSize: Theme.fontSizeSmall
-                                            font.weight: Font.Medium
-                                            color: Theme.surfaceText
-                                            anchors.verticalCenter: parent.verticalCenter
-                                        }
+                                    StyledText {
+                                        id: zaiTabLabel
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: Theme.iconSizeSmall + Theme.spacingXS * 2
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "Z.ai"
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        font.weight: Font.Medium
+                                        color: Theme.surfaceText
                                     }
                                 }
-                            }
-                            StyledButton {
-                                id: openRouterTab
-                                width: openRouterTabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
-                                height: Theme.buttonHeightXS
-                                color: root.openRouterExpanded ? Theme.surfaceContainerHigh : "transparent"
-                                radius: Theme.cornerRadius
-                                objectName: "openRouterToggle"
-                                Accessible.role: Accessible.PageTab
-                                Accessible.selected: root.openRouterExpanded
-                                onActiveFocusChanged: if (activeFocus)
-                                    providerTabs.ensureTabVisible(openRouterTab)
-                                onColorChanged: if (root.openRouterExpanded)
-                                    providerTabs.ensureTabVisible(openRouterTab)
-                                Accessible.name: "OpenRouter spending"
-                                onClicked: root.selectLegacyView("openrouter")
-                                ProviderMark {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: Theme.spacingXS
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    iconSource: root.providerLogoPath("openrouter")
-                                    markSize: Theme.iconSizeSmall
-                                }
-                                StyledText {
-                                    id: openRouterTabLabel
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: Theme.iconSizeSmall + Theme.spacingXS * 2
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: "OpenRouter"
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    font.weight: Font.Medium
-                                    color: Theme.surfaceText
-                                }
-                            }
-                            StyledButton {
-                                id: zaiTab
-                                objectName: "zaiToggle"
-                                width: zaiTabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
-                                height: Theme.buttonHeightXS
-                                color: root.zaiExpanded ? Theme.surfaceContainerHigh : "transparent"
-                                radius: Theme.cornerRadius
-                                Accessible.role: Accessible.PageTab
-                                Accessible.selected: root.zaiExpanded
-                                onActiveFocusChanged: if (activeFocus)
-                                    providerTabs.ensureTabVisible(zaiTab)
-                                onColorChanged: if (root.zaiExpanded)
-                                    providerTabs.ensureTabVisible(zaiTab)
-                                Accessible.name: "Z.ai usage"
-                                onClicked: root.selectLegacyView("zai")
-                                ProviderMark {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: Theme.spacingXS
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    iconSource: root.providerLogoPath("zai")
-                                    markSize: Theme.iconSizeSmall
-                                }
-                                StyledText {
-                                    id: zaiTabLabel
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: Theme.iconSizeSmall + Theme.spacingXS * 2
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: "Z.ai"
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    font.weight: Font.Medium
-                                    color: Theme.surfaceText
-                                }
-                            }
-                            StyledButton {
-                                id: deepSeekTab
-                                objectName: "deepSeekToggle"
-                                width: deepSeekTabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
-                                height: Theme.buttonHeightXS
-                                color: root.deepSeekExpanded ? Theme.surfaceContainerHigh : "transparent"
-                                radius: Theme.cornerRadius
-                                Accessible.role: Accessible.PageTab
-                                Accessible.selected: root.deepSeekExpanded
-                                onActiveFocusChanged: if (activeFocus)
-                                    providerTabs.ensureTabVisible(deepSeekTab)
-                                onColorChanged: if (root.deepSeekExpanded)
-                                    providerTabs.ensureTabVisible(deepSeekTab)
-                                Accessible.name: "DeepSeek usage"
-                                onClicked: root.selectLegacyView("deepseek")
-                                ProviderMark {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: Theme.spacingXS
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    iconSource: root.providerLogoPath("deepseek")
-                                    markSize: Theme.iconSizeSmall
-                                }
-                                StyledText {
-                                    id: deepSeekTabLabel
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: Theme.iconSizeSmall + Theme.spacingXS * 2
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: "DeepSeek"
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    font.weight: Font.Medium
-                                    color: Theme.surfaceText
-                                }
-                            }
-                            Repeater {
-                                model: [
-                                    {
-                                        "id": "copilot",
-                                        "label": "Copilot",
-                                        "logo": "copilot"
-                                    },
-                                    {
-                                        "id": "kimi",
-                                        "label": "Kimi",
-                                        "logo": "kimi"
-                                    },
-                                    {
-                                        "id": "cursor",
-                                        "label": "Cursor",
-                                        "logo": "cursor"
-                                    },
-                                    {
-                                        "id": "antigravity",
-                                        "label": "Antigravity",
-                                        "logo": "antigravity"
-                                    },
-                                ]
                                 StyledButton {
-                                    id: extraViewTabDelegate
-                                    required property var modelData
-                                    property bool isActive: root.extraView === modelData.id
-                                    objectName: modelData.id + "ViewToggle"
-                                    width: extraViewLabel.implicitWidth + (modelData.logo ? Theme.iconSizeSmall + Theme.spacingXS : 0) + Theme.spacingXS * 3
+                                    id: deepSeekTab
+                                    objectName: "deepSeekToggle"
+                                    width: deepSeekTabLabel.implicitWidth + Theme.iconSizeSmall + Theme.spacingXS * 3
                                     height: Theme.buttonHeightXS
-                                    color: root.extraView === modelData.id ? Theme.surfaceContainerHigh : "transparent"
+                                    color: root.deepSeekExpanded ? Theme.surfaceContainerHigh : "transparent"
                                     radius: Theme.cornerRadius
                                     Accessible.role: Accessible.PageTab
-                                    Accessible.name: modelData.label
-                                    Accessible.selected: isActive
+                                    Accessible.selected: root.deepSeekExpanded
                                     onActiveFocusChanged: if (activeFocus)
-                                        providerTabs.ensureTabVisible(extraViewTabDelegate)
-                                    onIsActiveChanged: if (isActive)
-                                        providerTabs.ensureTabVisible(extraViewTabDelegate)
-                                    onClicked: root.selectExtraView(modelData.id)
-                                    Row {
-                                        anchors.centerIn: parent
-                                        spacing: Theme.spacingXS
-                                        ProviderMark {
-                                            visible: !!modelData.logo
-                                            width: visible ? Theme.iconSizeSmall : 0
-                                            height: Theme.iconSizeSmall
-                                            iconSource: root.providerLogoPath(modelData.logo)
-                                            markSize: Theme.iconSizeSmall
-                                            anchors.verticalCenter: parent.verticalCenter
-                                        }
-                                        StyledText {
-                                            id: extraViewLabel
-                                            text: modelData.label
-                                            font.pixelSize: Theme.fontSizeSmall
-                                            font.weight: Font.Medium
-                                            color: Theme.surfaceText
-                                            anchors.verticalCenter: parent.verticalCenter
+                                        providerTabs.ensureTabVisible(deepSeekTab)
+                                    onColorChanged: if (root.deepSeekExpanded)
+                                        providerTabs.ensureTabVisible(deepSeekTab)
+                                    Accessible.name: "DeepSeek usage"
+                                    onClicked: root.selectLegacyView("deepseek")
+                                    ProviderMark {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: Theme.spacingXS
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        iconSource: root.providerLogoPath("deepseek")
+                                        markSize: Theme.iconSizeSmall
+                                    }
+                                    StyledText {
+                                        id: deepSeekTabLabel
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: Theme.iconSizeSmall + Theme.spacingXS * 2
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "DeepSeek"
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        font.weight: Font.Medium
+                                        color: Theme.surfaceText
+                                    }
+                                }
+                                Repeater {
+                                    model: [
+                                        {
+                                            "id": "copilot",
+                                            "label": "Copilot",
+                                            "logo": "copilot"
+                                        },
+                                        {
+                                            "id": "kimi",
+                                            "label": "Kimi",
+                                            "logo": "kimi"
+                                        },
+                                        {
+                                            "id": "cursor",
+                                            "label": "Cursor",
+                                            "logo": "cursor"
+                                        },
+                                        {
+                                            "id": "antigravity",
+                                            "label": "Antigravity",
+                                            "logo": "antigravity"
+                                        },
+                                    ]
+                                    StyledButton {
+                                        id: extraViewTabDelegate
+                                        required property var modelData
+                                        property bool isActive: root.extraView === modelData.id
+                                        objectName: modelData.id + "ViewToggle"
+                                        width: extraViewLabel.implicitWidth + (modelData.logo ? Theme.iconSizeSmall + Theme.spacingXS : 0) + Theme.spacingXS * 3
+                                        height: Theme.buttonHeightXS
+                                        color: root.extraView === modelData.id ? Theme.surfaceContainerHigh : "transparent"
+                                        radius: Theme.cornerRadius
+                                        Accessible.role: Accessible.PageTab
+                                        Accessible.name: modelData.label
+                                        Accessible.selected: isActive
+                                        onActiveFocusChanged: if (activeFocus)
+                                            providerTabs.ensureTabVisible(extraViewTabDelegate)
+                                        onIsActiveChanged: if (isActive)
+                                            providerTabs.ensureTabVisible(extraViewTabDelegate)
+                                        onClicked: root.selectExtraView(modelData.id)
+                                        Row {
+                                            anchors.centerIn: parent
+                                            spacing: Theme.spacingXS
+                                            ProviderMark {
+                                                visible: !!modelData.logo
+                                                width: visible ? Theme.iconSizeSmall : 0
+                                                height: Theme.iconSizeSmall
+                                                iconSource: root.providerLogoPath(modelData.logo)
+                                                markSize: Theme.iconSizeSmall
+                                                anchors.verticalCenter: parent.verticalCenter
+                                            }
+                                            StyledText {
+                                                id: extraViewLabel
+                                                text: modelData.label
+                                                font.pixelSize: Theme.fontSizeSmall
+                                                font.weight: Font.Medium
+                                                color: Theme.surfaceText
+                                                anchors.verticalCenter: parent.verticalCenter
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    StyledButton {
-                        id: utilityMenuToggle
-                        objectName: "utilityMenuToggle"
-                        visible: !contentWrapper.preferencesExpanded
-                        width: Theme.buttonHeightXS
-                        height: Theme.buttonHeightXS
-                        anchors.right: parent.right
-                        y: 0
-                        z: 2
-                        radius: Theme.cornerRadius
-                        color: contentWrapper.utilityMenuOpen || ["subscriptions", "history", "reminders"].indexOf(root.extraView) >= 0 ? Theme.surfaceContainerHigh : "transparent"
-                        Accessible.name: "More views"
-                        Accessible.role: Accessible.Button
-                        onClicked: {
-                            contentWrapper.utilityMenuOpen = !contentWrapper.utilityMenuOpen;
-                            if (contentWrapper.utilityMenuOpen) {
-                                const first = utilityViewRepeater.itemAt(0);
-                                if (first)
-                                    first.forceActiveFocus();
+                        StyledButton {
+                            id: utilityMenuToggle
+                            objectName: "utilityMenuToggle"
+                            visible: !contentWrapper.preferencesExpanded
+                            width: Theme.buttonHeightXS
+                            height: Theme.buttonHeightXS
+                            anchors.right: parent.right
+                            y: 0
+                            z: 2
+                            radius: Theme.cornerRadius
+                            color: contentWrapper.utilityMenuOpen || ["subscriptions", "history", "reminders"].indexOf(root.extraView) >= 0 ? Theme.surfaceContainerHigh : "transparent"
+                            Accessible.name: "More views"
+                            Accessible.role: Accessible.Button
+                            onClicked: {
+                                contentWrapper.utilityMenuOpen = !contentWrapper.utilityMenuOpen;
+                                if (contentWrapper.utilityMenuOpen) {
+                                    const first = utilityViewRepeater.itemAt(0);
+                                    if (first)
+                                        first.forceActiveFocus();
+                                }
+                            }
+                            Keys.onEscapePressed: contentWrapper.utilityMenuOpen = false
+                            StyledText {
+                                anchors.centerIn: parent
+                                text: "⋯"
+                                font.pixelSize: Theme.fontSizeLarge
+                                color: Theme.surfaceText
                             }
                         }
-                        Keys.onEscapePressed: contentWrapper.utilityMenuOpen = false
-                        StyledText {
-                            anchors.centerIn: parent
-                            text: "⋯"
-                            font.pixelSize: Theme.fontSizeLarge
-                            color: Theme.surfaceText
-                        }
-                    }
-                    Item {
-                        id: providerTabScrollIndicator
-                        y: providerTabs.height
-                        width: providerTabs.width
-                        height: providerTabs.contentWidth > providerTabs.width ? 8 : 0
-                        visible: height > 0
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width
-                            height: 2
-                            radius: 1
-                            color: Theme.outline
-                            opacity: 0.35
-                        }
-                        Rectangle {
-                            readonly property real maximum: Math.max(0, providerTabs.contentWidth - providerTabs.width)
-                            width: Math.max(20, parent.width * providerTabs.width / Math.max(1, providerTabs.contentWidth))
-                            height: 3
-                            radius: 2
-                            y: (parent.height - height) / 2
-                            x: maximum > 0 ? (parent.width - width) * providerTabs.contentX / maximum : 0
-                            color: Theme.surfaceVariantText
-                            opacity: 0.75
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onPressed: event => providerTabs.setScrollFraction(event.x / Math.max(1, width))
-                            onPositionChanged: event => {
-                                if (pressed)
-                                    providerTabs.setScrollFraction(event.x / Math.max(1, width));
+                        Item {
+                            id: providerTabScrollIndicator
+                            y: providerTabs.height
+                            width: providerTabs.width
+                            height: providerTabs.contentWidth > providerTabs.width ? 8 : 0
+                            visible: height > 0
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width
+                                height: 2
+                                radius: 1
+                                color: Theme.outline
+                                opacity: 0.35
+                            }
+                            Rectangle {
+                                readonly property real maximum: Math.max(0, providerTabs.contentWidth - providerTabs.width)
+                                width: Math.max(20, parent.width * providerTabs.width / Math.max(1, providerTabs.contentWidth))
+                                height: 3
+                                radius: 2
+                                y: (parent.height - height) / 2
+                                x: maximum > 0 ? (parent.width - width) * providerTabs.contentX / maximum : 0
+                                color: Theme.surfaceVariantText
+                                opacity: 0.75
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onPressed: event => providerTabs.setScrollFraction(event.x / Math.max(1, width))
+                                onPositionChanged: event => {
+                                    if (pressed)
+                                        providerTabs.setScrollFraction(event.x / Math.max(1, width));
+                                }
                             }
                         }
-                    }
                     }
 
                     StyledRect {
@@ -3947,129 +4007,138 @@ PluginComponent {
                                         color: root.openRouterLoading ? Theme.surfaceVariantText : Theme.warning
                                         wrapMode: Text.WordWrap
                                     }
-                        Repeater {
-                            model: root.openRouterUsage ? [root.openRouterUsage] : []
-                            Column {
-                                required property var modelData
-                                readonly property var usageData: modelData
-                                width: parent.width
-                                spacing: Theme.spacingXXS
-                                Row {
-                                    width: parent.width
-                                    visible: typeof modelData.spendUsd === "number"
-                                    spacing: Theme.spacingS
-                                    StyledText {
-                                        text: "Total usage"
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        color: Theme.surfaceVariantText
-                                    }
-                                    StyledText {
-                                        text: root.openRouterAmount(modelData.spendUsd)
-                                        font.pixelSize: Theme.fontSizeMedium
-                                        font.weight: Font.Medium
-                                        color: Theme.surfaceText
-                                    }
-                                }
-                                Rectangle {
-                                    width: parent.width
-                                    height: 1
-                                    color: Theme.surfaceVariantText
-                                    opacity: 0.18
-                                    visible: typeof modelData.spendUsd === "number"
-                                }
-                                Repeater {
-                                    model: [
-                                        { label: "Today", key: "dailySpendUsd" },
-                                        { label: "This week", key: "weeklySpendUsd" },
-                                        { label: "This month", key: "monthlySpendUsd" }
-                                    ]
-                                    Row {
-                                        required property var modelData
-                                        width: parent.width
-                                        visible: typeof usageData[modelData.key] === "number"
-                                        StyledText {
-                                            width: parent.width * 0.58
-                                            text: modelData.label
-                                            font.pixelSize: Theme.fontSizeSmall
-                                            color: Theme.surfaceVariantText
+                                    Repeater {
+                                        model: root.openRouterUsage ? [root.openRouterUsage] : []
+                                        Column {
+                                            required property var modelData
+                                            readonly property var usageData: modelData
+                                            width: parent.width
+                                            spacing: Theme.spacingXXS
+                                            Row {
+                                                width: parent.width
+                                                visible: typeof modelData.spendUsd === "number"
+                                                spacing: Theme.spacingS
+                                                StyledText {
+                                                    text: "Total usage"
+                                                    font.pixelSize: Theme.fontSizeSmall
+                                                    color: Theme.surfaceVariantText
+                                                }
+                                                StyledText {
+                                                    text: root.openRouterAmount(modelData.spendUsd)
+                                                    font.pixelSize: Theme.fontSizeMedium
+                                                    font.weight: Font.Medium
+                                                    color: Theme.surfaceText
+                                                }
+                                            }
+                                            Rectangle {
+                                                width: parent.width
+                                                height: 1
+                                                color: Theme.surfaceVariantText
+                                                opacity: 0.18
+                                                visible: typeof modelData.spendUsd === "number"
+                                            }
+                                            Repeater {
+                                                model: [
+                                                    {
+                                                        label: "Today",
+                                                        key: "dailySpendUsd"
+                                                    },
+                                                    {
+                                                        label: "This week",
+                                                        key: "weeklySpendUsd"
+                                                    },
+                                                    {
+                                                        label: "This month",
+                                                        key: "monthlySpendUsd"
+                                                    }
+                                                ]
+                                                Row {
+                                                    required property var modelData
+                                                    width: parent.width
+                                                    visible: typeof usageData[modelData.key] === "number"
+                                                    StyledText {
+                                                        width: parent.width * 0.58
+                                                        text: modelData.label
+                                                        font.pixelSize: Theme.fontSizeSmall
+                                                        color: Theme.surfaceVariantText
+                                                    }
+                                                    StyledText {
+                                                        width: parent.width * 0.42
+                                                        text: root.openRouterAmount(usageData[modelData.key])
+                                                        font.pixelSize: Theme.fontSizeSmall
+                                                        color: Theme.surfaceText
+                                                        horizontalAlignment: Text.AlignRight
+                                                    }
+                                                }
+                                            }
+                                            Rectangle {
+                                                width: parent.width
+                                                height: 1
+                                                color: Theme.surfaceVariantText
+                                                opacity: 0.18
+                                                visible: typeof modelData.limitUsd === "number" || typeof modelData.remainingUsd === "number" || modelData.hasLimit === false
+                                            }
+                                            Row {
+                                                width: parent.width
+                                                visible: typeof modelData.limitUsd === "number"
+                                                StyledText {
+                                                    width: parent.width * 0.58
+                                                    text: "Limit"
+                                                    font.pixelSize: Theme.fontSizeSmall
+                                                    color: Theme.surfaceVariantText
+                                                }
+                                                StyledText {
+                                                    width: parent.width * 0.42
+                                                    text: root.openRouterAmount(modelData.limitUsd)
+                                                    font.pixelSize: Theme.fontSizeSmall
+                                                    color: Theme.surfaceText
+                                                    horizontalAlignment: Text.AlignRight
+                                                }
+                                            }
+                                            Row {
+                                                width: parent.width
+                                                visible: typeof modelData.remainingUsd === "number"
+                                                StyledText {
+                                                    width: parent.width * 0.58
+                                                    text: "Remaining"
+                                                    font.pixelSize: Theme.fontSizeSmall
+                                                    color: Theme.surfaceVariantText
+                                                }
+                                                StyledText {
+                                                    width: parent.width * 0.42
+                                                    text: root.openRouterAmount(modelData.remainingUsd)
+                                                    font.pixelSize: Theme.fontSizeSmall
+                                                    color: Theme.surfaceText
+                                                    horizontalAlignment: Text.AlignRight
+                                                }
+                                            }
+                                            StyledText {
+                                                visible: modelData.hasLimit === false
+                                                text: "No spending cap"
+                                                font.pixelSize: Theme.fontSizeSmall
+                                                color: Theme.surfaceVariantText
+                                            }
+                                            StyledText {
+                                                visible: typeof modelData.limitReset === "string" && modelData.limitReset !== ""
+                                                text: "Limit resets " + modelData.limitReset
+                                                font.pixelSize: Theme.fontSizeSmall
+                                                color: Theme.surfaceVariantText
+                                            }
+                                            StyledText {
+                                                visible: typeof modelData.includesByok === "boolean"
+                                                text: modelData.includesByok ? "Limit includes BYOK spending" : "Limit excludes BYOK spending"
+                                                font.pixelSize: Theme.fontSizeSmall
+                                                color: Theme.surfaceVariantText
+                                            }
+                                            StyledText {
+                                                visible: root.openRouterObservedAt !== ""
+                                                text: (root.openRouterStale ? "Stale · " : "Updated · ") + Qt.formatDateTime(new Date(root.openRouterObservedAt), "hh:mm")
+                                                font.pixelSize: Theme.fontSizeSmall
+                                                color: root.openRouterStale ? Theme.warning : Theme.surfaceVariantText
+                                            }
                                         }
-                                        StyledText {
-                                            width: parent.width * 0.42
-                                            text: root.openRouterAmount(usageData[modelData.key])
-                                            font.pixelSize: Theme.fontSizeSmall
-                                            color: Theme.surfaceText
-                                            horizontalAlignment: Text.AlignRight
-                                        }
                                     }
                                 }
-                                Rectangle {
-                                    width: parent.width
-                                    height: 1
-                                    color: Theme.surfaceVariantText
-                                    opacity: 0.18
-                                    visible: typeof modelData.limitUsd === "number" || typeof modelData.remainingUsd === "number" || modelData.hasLimit === false
-                                }
-                                Row {
-                                    width: parent.width
-                                    visible: typeof modelData.limitUsd === "number"
-                                    StyledText {
-                                        width: parent.width * 0.58
-                                        text: "Limit"
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        color: Theme.surfaceVariantText
-                                    }
-                                    StyledText {
-                                        width: parent.width * 0.42
-                                        text: root.openRouterAmount(modelData.limitUsd)
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        color: Theme.surfaceText
-                                        horizontalAlignment: Text.AlignRight
-                                    }
-                                }
-                                Row {
-                                    width: parent.width
-                                    visible: typeof modelData.remainingUsd === "number"
-                                    StyledText {
-                                        width: parent.width * 0.58
-                                        text: "Remaining"
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        color: Theme.surfaceVariantText
-                                    }
-                                    StyledText {
-                                        width: parent.width * 0.42
-                                        text: root.openRouterAmount(modelData.remainingUsd)
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        color: Theme.surfaceText
-                                        horizontalAlignment: Text.AlignRight
-                                    }
-                                }
-                                StyledText {
-                                    visible: modelData.hasLimit === false
-                                    text: "No spending cap"
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    color: Theme.surfaceVariantText
-                                }
-                                StyledText {
-                                    visible: typeof modelData.limitReset === "string" && modelData.limitReset !== ""
-                                    text: "Limit resets " + modelData.limitReset
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    color: Theme.surfaceVariantText
-                                }
-                                StyledText {
-                                    visible: typeof modelData.includesByok === "boolean"
-                                    text: modelData.includesByok ? "Limit includes BYOK spending" : "Limit excludes BYOK spending"
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    color: Theme.surfaceVariantText
-                                }
-                                StyledText {
-                                    visible: root.openRouterObservedAt !== ""
-                                    text: (root.openRouterStale ? "Stale · " : "Updated · ") + Qt.formatDateTime(new Date(root.openRouterObservedAt), "hh:mm")
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    color: root.openRouterStale ? Theme.warning : Theme.surfaceVariantText
-                                }
-                            }
-                        }
-                    }
                             }
                         }
                     }
@@ -4188,24 +4257,6 @@ PluginComponent {
                         }
                     }
                     Loader {
-                        id: subscriptionsPaneLoader
-                        objectName: "subscriptionsPaneLoader"
-                        width: parent.width
-                        active: root.extraView === "subscriptions" || status === Loader.Ready
-                        source: Qt.resolvedUrl("SubscriptionsPane.qml")
-                        visible: !contentWrapper.preferencesExpanded && root.extraView === "subscriptions"
-                        height: item ? item.implicitHeight : 0
-                        onLoaded: {
-                            item.objectName = "standaloneSubscriptionsPane";
-                            item.availableHeight = Qt.binding(function () {
-                                return contentWrapper.paneAvailableHeight(subscriptionsPaneLoader);
-                            });
-                            item.active = Qt.binding(function () {
-                                return subscriptionsPaneLoader.visible;
-                            });
-                        }
-                    }
-                    Loader {
                         id: reminderPaneLoader
                         objectName: "reminderPaneLoader"
                         width: parent.width
@@ -4257,127 +4308,6 @@ PluginComponent {
                         }
                     }
                     // Account cards share one bounded scroll area.
-                    Column {
-                        id: subscriptionsPanel
-                        objectName: "subscriptionsPanel"
-                        width: parent.width
-                        spacing: Theme.spacingXS
-                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab === "openai"
-                        StyledButton {
-                            id: subscriptionsToggle
-                            objectName: "subscriptionsToggle"
-                            width: parent.width
-                            height: Theme.buttonHeightXS + Theme.spacingS
-                            color: Theme.surfaceContainerHigh
-                            radius: Theme.cornerRadius
-                            Accessible.name: "Subscriptions"
-                            onClicked: root.openSubscriptions()
-                            Row {
-                                anchors.fill: parent
-                                anchors.leftMargin: Theme.spacingS
-                                anchors.rightMargin: Theme.spacingS
-                                spacing: Theme.spacingXS
-                                StyledText {
-                                    text: root.subscriptionsExpanded ? "⌄" : "›"
-                                    font.pixelSize: Theme.fontSizeLarge
-                                    color: Theme.surfaceText
-                                    anchors.verticalCenter: parent.verticalCenter
-                                }
-                                StyledText {
-                                    text: "Subscriptions"
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    font.weight: Font.Medium
-                                    color: Theme.surfaceText
-                                    anchors.verticalCenter: parent.verticalCenter
-                                }
-                            }
-                        }
-                        DCommonWidgets.DFlickable {
-                            id: subscriptionRowsFlickable
-                            readonly property real availableRowsHeight: {
-                                if (contentWrapper.popoutBodyBudget <= 0)
-                                    return 180;
-                                var panelIndex = mainCol.children.indexOf(subscriptionsPanel);
-                                var siblings = mainCol.children.slice(0, panelIndex).filter(function (child) {
-                                    return child.visible && child.height > 0;
-                                });
-                                var reserved = 0;
-                                for (var i = 0; i < siblings.length; i++)
-                                    reserved += siblings[i].height;
-                                if (siblings.length > 0)
-                                    reserved += siblings.length * mainCol.spacing;
-                                return Math.max(0, contentWrapper.popoutBodyBudget - reserved - subscriptionsToggle.height - Theme.spacingM * 3);
-                            }
-                            width: parent.width
-                            height: visible ? Math.min(subscriptionRowsColumn.implicitHeight, 180, availableRowsHeight) : 0
-                            visible: root.subscriptionsExpanded
-                            contentWidth: width
-                            contentHeight: subscriptionRowsColumn.implicitHeight
-                            clip: true
-                            showScrollBar: contentHeight > height
-                            fadeEdges: contentHeight > height
-                            Column {
-                                id: subscriptionRowsColumn
-                                width: subscriptionRowsFlickable.width
-                                spacing: Theme.spacingXS
-                                StyledText {
-                                    width: subscriptionRowsColumn.width
-                                    visible: root.subscriptionsStatus !== ""
-                                    text: root.subscriptionsStatus
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    color: root.subscriptionsLoading ? Theme.surfaceVariantText : Theme.warning
-                                    wrapMode: Text.WordWrap
-                                }
-                                Repeater {
-                                    model: root.subscriptionsRows
-                                    StyledRect {
-                                        required property var modelData
-                                        required property int index
-                                        width: subscriptionRowsColumn.width
-                                        height: subscriptionInfo.implicitHeight + Theme.spacingS * 2
-                                        radius: Theme.cornerRadius
-                                        color: Theme.surfaceContainerHigh
-                                        Column {
-                                            id: subscriptionInfo
-                                            anchors.left: parent.left
-                                            anchors.right: parent.right
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            anchors.margins: Theme.spacingS
-                                            spacing: Theme.spacingXXS
-                                            StyledText {
-                                                width: parent.width
-                                                text: root.subscriptionTitle(modelData, index)
-                                                font.pixelSize: Theme.fontSizeSmall
-                                                font.weight: Font.Medium
-                                                color: Theme.surfaceText
-                                                elide: Text.ElideRight
-                                            }
-                                            StyledText {
-                                                width: parent.width
-                                                visible: modelData.billingPeriod !== ""
-                                                text: modelData.billingPeriod
-                                                font.pixelSize: Theme.fontSizeSmall
-                                                color: Theme.surfaceVariantText
-                                            }
-                                            StyledText {
-                                                width: parent.width
-                                                text: root.subscriptionSemantics(modelData).dateLabel + ": " + root.subscriptionsDate(modelData.activeUntil)
-                                                font.pixelSize: Theme.fontSizeSmall
-                                                color: Theme.surfaceVariantText
-                                            }
-                                            StyledText {
-                                                width: parent.width
-                                                visible: root.subscriptionSemantics(modelData).renewalLabel !== ""
-                                                text: root.subscriptionSemantics(modelData).renewalLabel
-                                                font.pixelSize: Theme.fontSizeSmall
-                                                color: Theme.surfaceVariantText
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                     Row {
                         width: parent.width
                         visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab === "openai" && root.currentProviders().length > 0
@@ -4510,7 +4440,7 @@ PluginComponent {
                         readonly property var accounts: root.currentProviders().filter(function (item) {
                             return root.accountMatchesFilters(item);
                         })
-                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab === "openai" && root.codexCompact && accounts.length > 0 && !root.subscriptionsExpanded
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && root.activeTab === "openai" && root.codexCompact && accounts.length > 0
                         height: visible ? Math.min(compactAccountsColumn.implicitHeight, 180, Math.max(0, contentWrapper.popoutBodyBudget > 0 ? contentWrapper.popoutBodyBudget - 120 : 180)) : 0
                         contentWidth: width
                         contentHeight: compactAccountsColumn.implicitHeight
@@ -4617,7 +4547,7 @@ PluginComponent {
                             return Math.max(0, contentWrapper.popoutBodyBudget - reserved);
                         }
                         width: parent.width
-                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && accounts.length > 0 && !(root.activeTab === "openai" && (root.subscriptionsExpanded || root.codexCompact))
+                        visible: !contentWrapper.preferencesExpanded && !root.standaloneViewActive && accounts.length > 0 && !(root.activeTab === "openai" && root.codexCompact)
                         height: Math.min(accountCardsColumn.implicitHeight, cardLimit, availableHeight)
                         contentWidth: width
                         contentHeight: accountCardsColumn.implicitHeight
@@ -4815,6 +4745,14 @@ PluginComponent {
                                             text: "Usage pace " + pace.toFixed(1) + "× elapsed"
                                             font.pixelSize: Theme.fontSizeSmall
                                             color: pace > 1 ? Theme.warning : Theme.surfaceVariantText
+                                        }
+
+                                        StyledText {
+                                            objectName: "accountRenewalDate"
+                                            visible: !providerCardDelegate.collapsed && !!root.renewalDisclosure(providerCardDelegate.modelData)
+                                            text: root.renewalText(root.renewalDisclosure(providerCardDelegate.modelData))
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: Theme.surfaceVariantText
                                         }
 
                                         Item {

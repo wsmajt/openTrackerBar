@@ -30,7 +30,7 @@ test("renewal wording follows the source and actual boolean", () => {
     assert.deepEqual(semantics({ source: "live" }), { dateLabel: "Period ends", renewalLabel: "Renewal unconfirmed" });
 });
 
-test("legacy or invalid subscription rows are rejected without exposing account IDs", () => {
+test("subscription account IDs stay available only for in-memory matching", () => {
     const rows = normalize([
         { accountId: "private-one", plan: "Plus", activeUntil: "2027-01-02T03:04:05Z", source: "live", willRenew: true, billingPeriod: "monthly" },
         { accountId: "private-two", activeUntil: "2027-02-02T03:04:05Z", source: "token" },
@@ -40,18 +40,25 @@ test("legacy or invalid subscription rows are rejected without exposing account 
     assert.equal(rows.length, 2);
     assert.equal(rows[0].billingPeriod, "monthly");
     assert.equal(rows[1].willRenew, null);
-    assert.equal(JSON.stringify(rows).includes("private-"), false);
+    assert.equal(rows[0].accountId, "private-one");
+    assert.match(qml, /codexRenewalsBySource: \(\{\}\)/);
+    assert.doesNotMatch(qml, /savePluginSetting\([^\n]*codexRenewalsBySource|JSON\.stringify\([^\n]*codexRenewalsBySource/);
 });
 
-test("workspace rows remain distinct and the disclosure uses an isolated CLI process", () => {
+test("workspace rows remain distinct and only exact workspace matches attach to cards", () => {
     const rows = normalize([
         { accountId: "same-personal", plan: "Personal", activeUntil: "2027-01-02T03:04:05Z", source: "token" },
         { accountId: "same-personal", plan: "Personal", activeUntil: "2027-03-02T03:04:05Z", source: "live", willRenew: false },
     ]);
     assert.equal(rows.length, 2);
-    assert.match(qml, /objectName: "subscriptionsToggle"/);
+    assert.match(qml, /objectName: "accountRenewalDate"/);
+    assert.match(qml, /matches\[accountId\] =/);
+    assert.match(qml, /workspaceAccountId/);
+    assert.doesNotMatch(qml, /subscriptionsToggle|subscriptionsPanel|subscriptionsPaneLoader/);
     assert.match(qml, /command: \["opentracker", "subscriptions", "codex"\]/);
     assert.match(qml, /subscriptionsSucceeded && Date\.now\(\) - root\.subscriptionsUpdatedAt < 15 \* 60 \* 1000/);
+    assert.match(qml, /key !== "subscription"/);
+    assert.match(qml, /root\.safeSubscription\(item\.usage && item\.usage\.subscription\)/);
 });
 
 test("timed-out process exits cannot complete a later query", () => {
